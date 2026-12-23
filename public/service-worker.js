@@ -6,7 +6,7 @@
  * - NEVER caches Firebase Auth, Firestore, Cloud Functions, Storage, financial records,
  *   health records, passwords, or personal user data.
  */
-const CACHE_VERSION = "madrasa-erp-shell-v1.3.1";
+const CACHE_VERSION = "madrasa-erp-shell-v1.4.0";
 const APP_SHELL_ASSETS = [
   "./",
   "./index.html",

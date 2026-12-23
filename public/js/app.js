@@ -37,6 +37,8 @@ import {
   clearDashboardCache,
   toBnNumber,
 } from "./dashboard-service.js";
+import { fetchNotifications, fetchLeaveApplicationsForPanel, computeModuleBadges, formatRelativeTimeBn, resolveNotificationPriority, resolveTargetNavItem, isUnreadByUser, markNotificationRead } from "./notifications/notification.service.js";
+import { renderDashboardAlertHost, renderNotificationCenterView } from "./notifications/notifications-ui.js";
 import {
   renderAdminModuleView,
   renderAdminUsersView,
@@ -59,6 +61,9 @@ const state = {
   session: null,
   panelKey: null,
   activeItemId: "dashboard",
+  notifications: [],
+  leaves: [],
+  moduleBadges: { byItemId: {}, byParentId: {} },
   expandedMenus: new Set(["people_group", "academic", "finance"]),
 };
 
@@ -199,9 +204,15 @@ function renderSidebar() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `nav-item ${isActive ? "active" : ""}`;
+    const bInfo = hasChildren
+      ? state.moduleBadges?.byParentId?.[item.id]
+      : state.moduleBadges?.byItemId?.[item.id];
+    const badgeHtml = bInfo?.total
+      ? `<span class="nav-red-badge" title="${toBnNumber(bInfo.urgent || bInfo.total)}টি নতুন/অ্যাকশন বাকি">${toBnNumber(bInfo.total)}</span>`
+      : "";
     btn.innerHTML = `
       <span class="nav-item-left"><span>${item.icon || "•"}</span><span>${escapeHtml(item.label)}</span></span>
-      ${hasChildren ? `<span>${isExpanded ? "▾" : "▸"}</span>` : ""}
+      <span class="nav-item-right">${badgeHtml}${hasChildren ? `<span>${isExpanded ? "▾" : "▸"}</span>` : ""}</span>
     `;
     btn.onclick = () => {
       if (hasChildren) {
@@ -221,7 +232,8 @@ function renderSidebar() {
         const subBtn = document.createElement("button");
         subBtn.type = "button";
         subBtn.className = `nav-subitem ${state.activeItemId === child.id ? "active" : ""}`;
-        subBtn.textContent = child.label;
+        const cbInfo = state.moduleBadges?.byItemId?.[child.id];
+        subBtn.innerHTML = `<span>${escapeHtml(child.label)}</span>${cbInfo?.total ? `<span class="nav-red-badge nav-red-badge--sm">${toBnNumber(cbInfo.total)}</span>` : ""}`;
         subBtn.onclick = () => navigateTo(child.id);
         subWrap.appendChild(subBtn);
       });
@@ -230,21 +242,93 @@ function renderSidebar() {
   });
 }
 
+function getNotifCallbacks() {
+  return {
+    onOpenCenter: () => navigateTo("notifications"),
+    onNavigate: (targetId) => navigateTo(targetId),
+    onRefresh: () => refreshNotifications(),
+  };
+}
+
+function updateDashboardAlertBanner() {
+  const host = el("dashboardAlertHost");
+  if (!host) return;
+  if (state.activeItemId !== "dashboard" || !state.session) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  renderDashboardAlertHost(
+    host,
+    state.session,
+    state.notifications,
+    state.leaves,
+    state.panelKey,
+    getNotifCallbacks()
+  );
+}
+
 async function refreshNotifications() {
   const badge = el("notifBadge");
   const listEl = el("notifList");
+  if (!state.session) return;
   try {
-    const items = await fetchNotificationsForSession(state.session);
-    const actionable = items.filter((n) => n.actionRequired === true && n.actionCompleted !== true);
-    if (actionable.length > 0) {
-      badge.textContent = toBnNumber(actionable.length);
+    const [items, leaves] = await Promise.all([
+      fetchNotifications(state.session, 60),
+      fetchLeaveApplicationsForPanel(state.session, 30),
+    ]);
+    state.notifications = items;
+    state.leaves = leaves;
+    state.moduleBadges = computeModuleBadges(items, state.panelKey, state.session.uid);
+
+    const urgentCount = items.filter((n) => n.actionRequired === true && n.actionCompleted !== true).length;
+    const unreadCount = items.filter((n) => isUnreadByUser(n, state.session.uid)).length;
+    const badgeCount = urgentCount || unreadCount;
+
+    if (badgeCount > 0) {
+      badge.textContent = toBnNumber(badgeCount);
       badge.classList.remove("hidden");
     } else {
       badge.classList.add("hidden");
     }
-    listEl.innerHTML = items.length
-      ? items.map((n) => `<div class="dropdown-item"><strong>${escapeHtml(n.title || "বিজ্ঞপ্তি")}</strong><br><small style="color:var(--text-muted)">${escapeHtml(n.body || "")}</small></div>`).join("")
+
+    const preview = items.slice(0, 6);
+    listEl.innerHTML = preview.length
+      ? preview.map((n) => {
+          const pri = resolveNotificationPriority(n);
+          const dotCls = pri === "red" ? "alert-pill-red" : (pri === "yellow" ? "alert-pill-yellow" : "alert-pill-green");
+          const dotTxt = pri === "red" ? "জরুরি" : (pri === "yellow" ? "নতুন" : "পড়া");
+          const targetId = resolveTargetNavItem(n, state.panelKey);
+          return `<button type="button" class="dropdown-item notif-dd-item" data-dd-notif-id="${escapeHtml(n.id)}" data-dd-target="${escapeHtml(targetId)}">
+            <div class="notif-dd-head"><strong>${escapeHtml(n.title || "বিজ্ঞপ্তি")}</strong><span class="alert-pill ${dotCls}">${dotTxt}</span></div>
+            <div class="notif-dd-body">${escapeHtml(n.body || "")}</div>
+            <div class="notif-dd-time">${escapeHtml(formatRelativeTimeBn(n.createdAt || n.timestamp))}</div>
+          </button>`;
+        }).join("")
       : `<div class="state-box" style="padding:10px;">কোনো নোটিফিকেশন নেই।</div>`;
+
+    listEl.querySelectorAll("[data-dd-notif-id]").forEach((btn) => {
+      btn.onclick = async () => {
+        el("notifMenu").classList.add("hidden");
+        await markNotificationRead(state.session, btn.dataset.ddNotifId);
+        await refreshNotifications();
+        navigateTo(btn.dataset.ddTarget || "notifications");
+      };
+    });
+
+    renderSidebar();
+    updateDashboardAlertBanner();
+
+    if (state.activeItemId === "notifications") {
+      renderNotificationCenterView(
+        el("contentArea"),
+        state.session,
+        state.notifications,
+        state.leaves,
+        state.panelKey,
+        getNotifCallbacks()
+      );
+    }
   } catch {
     badge.classList.add("hidden");
     listEl.innerHTML = `<div class="state-box error" style="padding:10px;">নোটিফিকেশন লোড করা যায়নি।</div>`;
@@ -388,6 +472,20 @@ async function navigateTo(itemId) {
   renderSidebar();
   renderBreadcrumb();
 
+  if (itemId === "notifications") {
+    updateDashboardAlertBanner();
+    renderNotificationCenterView(
+      el("contentArea"),
+      state.session,
+      state.notifications,
+      state.leaves,
+      state.panelKey,
+      getNotifCallbacks()
+    );
+    return;
+  }
+
+  updateDashboardAlertBanner();
   const { item } = findNavItemById(state.panelKey, itemId);
   const content = el("contentArea");
 
@@ -540,6 +638,12 @@ function bindEvents() {
     el("notifMenu").classList.toggle("hidden");
     el("profileMenu").classList.add("hidden");
   };
+  if (el("viewAllNotifBtn")) {
+    el("viewAllNotifBtn").onclick = () => {
+      el("notifMenu").classList.add("hidden");
+      navigateTo("notifications");
+    };
+  }
   el("profileBtn").onclick = (e) => {
     e.stopPropagation();
     el("profileMenu").classList.toggle("hidden");
