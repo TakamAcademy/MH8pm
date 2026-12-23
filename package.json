@@ -1,0 +1,13 @@
+{
+  "name": "madrasah-management-erp-2027",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Complete 6-Panel Madrasah Management ERP System with Developer Mode (Firebase)",
+  "scripts": {
+    "emulators": "firebase emulators:start",
+    "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes,storage:rules",
+    "deploy:functions": "firebase deploy --only functions",
+    "deploy:hosting": "firebase deploy --only hosting",
+    "deploy:all": "firebase deploy"
+  }
+}

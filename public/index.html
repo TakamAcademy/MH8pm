@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>মাদ্রাসা ম্যানেজমেন্ট ERP — লগইন ও ড্যাশবোর্ড</title>
+  <link rel="stylesheet" href="./css/theme.css" />
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0b6e4f" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+</head>
+<body>
+  <!-- ==================== LOGIN & REGISTRATION SCREEN ==================== -->
+  <section id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-brand-badge">🕌</div>
+        <h1>মাদ্রাসা ম্যানেজমেন্ট ERP</h1>
+        <p>৬-প্যানেল নিরাপদ প্রবেশদ্বার • Firebase Auth ও Firestore</p>
+      </div>
+      <div class="auth-body">
+        <div id="authAlert" class="alert alert-info hidden"></div>
+
+        <div class="auth-tabs">
+          <button type="button" id="tabLogin" class="auth-tab active">লগইন</button>
+          <button type="button" id="tabRegister" class="auth-tab">রেজিস্ট্রেশন</button>
+        </div>
+
+        <form id="loginForm">
+          <div class="form-group">
+            <label for="loginIdentifier">ইমেইল / মোবাইল আইডি</label>
+            <input id="loginIdentifier" type="email" placeholder="example@madrasa.org" required autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="loginPassword">পাসওয়ার্ড</label>
+            <input id="loginPassword" type="password" placeholder="আপনার পাসওয়ার্ড লিখুন" required autocomplete="current-password" />
+          </div>
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary">লগইন করুন</button>
+          <div class="auth-links">
+            <button type="button" id="forgotPassBtn" class="link-btn">পাসওয়ার্ড ভুলে গেছেন?</button>
+            <span style="color:var(--text-muted);font-size:0.78rem;">রোল অনুযায়ী অটো-রিডাইরেক্ট</span>
+          </div>
+        </form>
+
+        <form id="registerForm" class="hidden">
+          <div class="form-group">
+            <label for="regName">পূর্ণ নাম</label>
+            <input id="regName" type="text" placeholder="আপনার পূর্ণ নাম" required />
+          </div>
+          <div class="form-group">
+            <label for="regPhone">মোবাইল নম্বর</label>
+            <input id="regPhone" type="tel" placeholder="01XXXXXXXXX" />
+          </div>
+          <div class="form-group">
+            <label for="regEmail">ইমেইল</label>
+            <input id="regEmail" type="email" placeholder="example@madrasa.org" required />
+          </div>
+          <div class="form-group">
+            <label for="regPassword">পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label>
+            <input id="regPassword" type="password" minlength="6" placeholder="নিরাপদ পাসওয়ার্ড" required />
+          </div>
+          <button type="submit" class="btn btn-primary">আবেদন জমা দিন (Pending)</button>
+          <p class="auth-footer-note">রেজিস্ট্রেশনের পর অ্যাকাউন্টটি <strong>Pending</strong> অবস্থায় থাকবে। অ্যাডমিন যাচাই করে অনুমোদন দিলে সক্রিয় হবে।</p>
+        </form>
+
+        <div class="auth-footer-note">
+          প্যানেলসমূহ: অ্যাডমিন • শিক্ষক • হিসাবরক্ষক • অভিভাবক • মুশরেফ • গেটকিপার
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== AUTHENTICATED 6-PANEL APP SHELL ==================== -->
+  <div id="appShell" class="app-shell hidden">
+    <div id="sidebarOverlay" class="sidebar-overlay"></div>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <div class="sidebar-brand-icon">🕌</div>
+        <div class="sidebar-brand-text">
+          <h2>মাদ্রাসা ERP</h2>
+          <span id="sidebarRoleLabel">প্যানেল</span>
+        </div>
+      </div>
+
+      <nav id="sidebarNav" class="sidebar-nav" aria-label="প্রধান মেনু"></nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="sidebarLogoutBtn" class="btn btn-gold" style="width:100%;">লগআউট করুন</button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="hamburgerBtn" class="hamburger-btn" aria-label="মেনু খুলুন">☰</button>
+          <div id="breadcrumb" class="breadcrumb">ড্যাশবোর্ড</div>
+          <div id="topbarClock" class="topbar-clock hidden"></div>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" id="bioLockBtn" class="quick-bio-btn" title="ফিঙ্গারপ্রিন্ট লক">🔒 ফিঙ্গারপ্রিন্ট</button>
+          <div class="dropdown">
+            <button type="button" id="notifBtn" class="icon-btn" aria-label="নোটিফিকেশন">
+              🔔
+              <span id="notifBadge" class="dot-badge hidden">০</span>
+            </button>
+            <div id="notifMenu" class="dropdown-menu hidden">
+              <div class="dropdown-menu-title">নোটিফিকেশন</div>
+              <div id="notifList"><div class="state-box" style="padding:10px;">লোড হচ্ছে...</div></div>
+            </div>
+          </div>
+
+          <div class="dropdown">
+            <button type="button" id="profileBtn" class="profile-btn">
+              <span id="profileAvatar" class="profile-avatar">ম</span>
+              <span class="profile-meta">
+                <strong id="profileName">ব্যবহারকারী</strong>
+                <small id="profileRole">রোল</small>
+              </span>
+            </button>
+            <div id="profileMenu" class="dropdown-menu hidden">
+              <div class="dropdown-menu-title" id="profileEmail">user@madrasa.org</div>
+              <button type="button" id="refreshDashBtn" class="dropdown-item">🔄 ডেটা রিফ্রেশ করুন</button>
+              <button type="button" id="menuLogoutBtn" class="dropdown-item" style="color:var(--danger);font-weight:600;">🚪 লগআউট</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="contentArea" class="content"></main>
+      <footer class="islamic-footer">
+        <div class="bismillah">بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ</div>
+        <div class="footer-pill">✦ সফটওয়্যার ডেভেলপার ও নির্মাতা ✦</div>
+        <div class="footer-name">মাদ্রাসা ম্যানেজমেন্ট ERP</div>
+        <div class="footer-meta">ওস্তাদ আবু ত্বহা মুহাম্মদ সাইফুল ইসলাম • শিক্ষক : মাদ্রাসাতুল হাদীস</div>
+        <div class="footer-copy">© ২০২৬ মাদ্রাসাতুল হাদিস, ৯৪ কাজী আলাউদ্দিন রোড, নাজির বাজার, ঢাকা</div>
+      </footer>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/pwa-manager.js"></script>
+  <div id="bioLockOverlay" class="bio-lock-overlay hidden">
+    <div class="bio-lock-card">
+      <div style="font-size:2.8rem;margin-bottom:8px;">🔒</div>
+      <h2 style="margin:0 0 6px;color:#fde68a;">মাদ্রাসা ERP লক করা আছে</h2>
+      <p style="margin:0 0 18px;font-size:0.88rem;color:#d1fae5;">চালিয়ে যেতে আপনার মোবাইলের ফিঙ্গারপ্রিন্ট দিন।</p>
+      <button type="button" id="bioUnlockBtn" class="btn btn-gold" style="width:100%;margin-bottom:10px;">👆 ফিঙ্গারপ্রিন্ট দিয়ে খুলুন</button>
+      <button type="button" id="bioFallbackLogoutBtn" class="btn btn-outline" style="width:100%;color:#fff;border-color:rgba(255,255,255,0.4);">পাসওয়ার্ড দিয়ে লগইন করুন</button>
+    </div>
+  </div>
+</body>
+</html>

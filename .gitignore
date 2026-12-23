@@ -1,0 +1,21 @@
+# Dependencies & Build
+node_modules/
+functions/node_modules/
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# Secrets & Environment (NEVER COMMIT)
+.env
+.env.*
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

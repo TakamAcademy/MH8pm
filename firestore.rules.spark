@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActive() {
+      return isSignedIn() && userDoc().status == 'active';
+    }
+
+    function isAdmin() {
+      return isActive() && userDoc().role in ['super_admin', 'admin'];
+    }
+
+    function isStaff() {
+      return isActive() && userDoc().role in ['super_admin', 'admin', 'teacher', 'accountant', 'mushref', 'gatekeeper'];
+    }
+
+    function isGuardianOf(studentId) {
+      return isActive()
+        && userDoc().role == 'guardian'
+        && ('linkedStudentIds' in userDoc())
+        && (studentId in userDoc().linkedStudentIds);
+    }
+
+    // Users collection: self-read/register as pending guardian; admins manage all
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'guardian'
+        && request.resource.data.status == 'pending';
+      allow update: if isAdmin()
+        || (request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.institutionId == resource.data.institutionId
+          && request.resource.data.linkedStudentIds == resource.data.linkedStudentIds);
+      allow delete: if false;
+    }
+
+    // Students: ONLY Admin/Staff OR linked Guardian of that exact student ID
+    match /students/{studentId} {
+      allow read: if isStaff() || isGuardianOf(studentId);
+      allow write: if isAdmin();
+    }
+
+    // Student-scoped records: Guardian ONLY sees their own linked child's records!
+    match /{colName}/{docId} {
+      allow read: if isStaff()
+        || (colName in ['attendance', 'lessons', 'academic_records', 'results', 'invoices', 'payments', 'leave_requests', 'gate_logs', 'residential', 'prayer_logs']
+            && isGuardianOf(resource.data.studentId))
+        || (colName in ['notices', 'exams', 'routines', 'classes'] && isActive());
+      allow create: if isStaff()
+        || (colName in ['leave_requests', 'prayer_logs']
+            && isGuardianOf(request.resource.data.studentId));
+      allow update: if isStaff()
+        || (colName == 'prayer_logs'
+            && isGuardianOf(resource.data.studentId));
+      allow delete: if isAdmin();
+    }
+  }
+}

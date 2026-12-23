@@ -1,0 +1,693 @@
+/**
+ * Complete Admin Management System UI (Phase 04)
+ * - Searchable, Filterable, Paginated Data Tables
+ * - Dynamic Modal Form with File Upload, Conflict Detection & Validation
+ * - Complete Profile Modal + Student ID Card Print + Marksheet Print
+ * - User & Role Management (Create, Approve Pending, Role Assign, Suspend/Disable, Reset)
+ * - 12 Reports & Analytics Hub (PDF/Print & CSV/Excel Export)
+ * - System Settings Editor (Institution branding, academic, attendance, result, theme)
+ * - Toast Notifications & Confirmation Dialog
+ */
+import {
+  ADMIN_MODULE_DEFS,
+  ADMIN_REPORT_TYPES,
+} from "./admin-modules.config.js";
+import {
+  listModuleRecords,
+  saveModuleRecord,
+  archiveModuleRecord,
+  restoreModuleRecord,
+  uploadAdminAsset,
+  saveInstitutionSettings,
+  loadInstitutionSettings,
+  exportRowsToCsv,
+  printReportHtml,
+  printStudentIdCard,
+  printMarksheetHtml,
+} from "./admin-crud.service.js";
+import {
+  adminCreateUser,
+  adminApprovePendingUser,
+  adminUpdateUserRoleAndStatus,
+  requestPasswordReset,
+} from "../auth-service.js";
+import { toBnNumber } from "../dashboard-service.js";
+import { decideLeaveAsApprover } from "../leave-workflow.service.js";
+
+function esc(v) {
+  return String(v ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+// ==================== TOAST & CONFIRM ====================
+export function showToast(msg, type = "success") {
+  let host = document.getElementById("toastHost");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "toastHost";
+    host.className = "toast-host";
+    document.body.appendChild(host);
+  }
+  const t = document.createElement("div");
+  t.className = `toast toast-${type}`;
+  t.textContent = msg;
+  host.appendChild(t);
+  setTimeout(() => t.remove(), 3800);
+}
+
+function showModal(title, bodyHtml, onMount) {
+  closeModal();
+  const overlay = document.createElement("div");
+  overlay.id = "adminModalOverlay";
+  overlay.className = "modal-overlay";
+  overlay.innerHTML = `
+    <div class="modal-box" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3>${esc(title)}</h3>
+        <button type="button" class="modal-close" id="adminModalClose">×</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+  document.getElementById("adminModalClose").onclick = closeModal;
+  if (typeof onMount === "function") onMount(overlay);
+}
+
+function closeModal() {
+  const existing = document.getElementById("adminModalOverlay");
+  if (existing) existing.remove();
+}
+
+function formatCell(val) {
+  if (Array.isArray(val)) return val.join(", ");
+  if (val === true || val === "true") return "হ্যাঁ";
+  if (val === false || val === "false") return "না";
+  if (typeof val === "object" && val !== null) return JSON.stringify(val);
+  return String(val ?? "");
+}
+
+function parseOption(opt) {
+  const parts = String(opt).split(":");
+  return parts.length >= 2 ? { value: parts[0], label: parts.slice(1).join(":") } : { value: opt, label: opt };
+}
+
+// ==================== GENERIC MODULE CRUD VIEW ====================
+export async function renderAdminModuleView(container, modKey, session) {
+  const modDef = ADMIN_MODULE_DEFS[modKey];
+  if (!modDef) {
+    container.innerHTML = `<div class="section-card"><div class="state-box error">অজানা মডিউল: ${esc(modKey)}</div></div>`;
+    return;
+  }
+
+  let state = {
+    rows: [],
+    search: "",
+    statusFilter: modKey === "leave_requests" ? "all" : "active",
+    showArchived: false,
+    page: 1,
+    pageSize: 10,
+  };
+
+  async function loadAndDraw() {
+    container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box">⏳ Firestore থেকে ডেটা লোড হচ্ছে...</div></div>`;
+    try {
+      state.rows = await listModuleRecords(modDef.collection, session.institutionId, { includeArchived: true });
+      drawTable();
+    } catch (err) {
+      container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box error">ডেটা লোড ব্যর্থ: ${esc(err.message)}</div></div>`;
+    }
+  }
+
+  function getFiltered() {
+    return state.rows.filter((r) => {
+      if (!state.showArchived && r.isDeleted) return false;
+      if (state.statusFilter !== "all" && r.status !== state.statusFilter) return false;
+      if (state.search.trim()) {
+        const hay = JSON.stringify(r).toLowerCase();
+        if (!hay.includes(state.search.trim().toLowerCase())) return false;
+      }
+      return true;
+    });
+  }
+
+  function drawTable() {
+    const filtered = getFiltered();
+    const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
+    if (state.page > totalPages) state.page = totalPages;
+    const slice = filtered.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
+
+    const cols = modDef.columns;
+    const linkedBadges = (modDef.linkedPanels || []).map((p) => `<span class="status-tag">${esc(p)}</span>`).join(" ");
+
+    container.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>${esc(modDef.title)}</h1>
+          <p>সংযুক্ত প্যানেল: ${linkedBadges} • মোট রেকর্ড: <strong>${toBnNumber(filtered.length)}</strong></p>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="admAddBtn">+ নতুন যোগ করুন</button>
+          <button type="button" class="btn btn-outline btn-sm" id="admExportCsv">Excel/CSV</button>
+          <button type="button" class="btn btn-outline btn-sm" id="admPrintBtn">PDF/Print</button>
+        </div>
+      </div>
+
+      <div class="section-card">
+        <div class="table-toolbar">
+          <input id="admSearchInput" type="search" placeholder="খুঁজুন (নাম, ID, মোবাইল...)" value="${esc(state.search)}" />
+          <select id="admStatusFilter">
+            <option value="all" ${state.statusFilter === "all" ? "selected" : ""}>সকল স্ট্যাটাস</option>
+            <option value="active" ${state.statusFilter === "active" ? "selected" : ""}>সক্রিয়</option>
+            <option value="pending_teacher" ${state.statusFilter === "pending_teacher" ? "selected" : ""}>শিক্ষক যাচাই অপেক্ষমাণ</option>
+            <option value="pending_mushref" ${state.statusFilter === "pending_mushref" ? "selected" : ""}>মুশরেফ/অ্যাডমিন অনুমোদন অপেক্ষমাণ</option>
+            <option value="approved_for_gate" ${state.statusFilter === "approved_for_gate" ? "selected" : ""}>গেটকিপারের যাচাই অপেক্ষমাণ</option>
+            <option value="exited" ${state.statusFilter === "exited" ? "selected" : ""}>শিক্ষার্থী বাইরে</option>
+            <option value="completed" ${state.statusFilter === "completed" ? "selected" : ""}>সম্পন্ন</option>
+            <option value="rejected" ${state.statusFilter === "rejected" ? "selected" : ""}>প্রত্যাখ্যাত</option>
+            <option value="draft" ${state.statusFilter === "draft" ? "selected" : ""}>খসড়া</option>
+            <option value="published" ${state.statusFilter === "published" ? "selected" : ""}>প্রকাশিত</option>
+            <option value="archived" ${state.statusFilter === "archived" ? "selected" : ""}>আর্কাইভড</option>
+          </select>
+          <label class="chk-inline"><input type="checkbox" id="admShowArchived" ${state.showArchived ? "checked" : ""} /> আর্কাইভ দেখান</label>
+        </div>
+
+        ${
+          slice.length === 0
+            ? `<div class="state-box">কোনো রেকর্ড পাওয়া যায়নি। নতুন রেকর্ড যোগ করতে "+ নতুন যোগ করুন" বাটনে ক্লিক করুন।</div>`
+            : `
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  ${cols.map((c) => `<th>${esc(c)}</th>`).join("")}
+                  <th>অ্যাকশন</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${slice
+                  .map(
+                    (r) => `
+                  <tr>
+                    ${cols.map((c) => `<td>${esc(formatCell(r[c]))}</td>`).join("")}
+                    <td class="action-cell">
+                      ${modKey === "leave_requests" && r.status === "pending_mushref" ? `<button type="button" class="btn btn-primary btn-sm" data-leave-approve="${esc(r.id)}">অনুমোদন</button><button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" data-leave-reject="${esc(r.id)}">প্রত্যাখ্যান</button>` : ""}
+                      <button type="button" class="btn btn-outline btn-sm" data-view="${esc(r.id)}">দেখুন</button>
+                      <button type="button" class="btn btn-outline btn-sm" data-edit="${esc(r.id)}">এডিট</button>
+                      ${modDef.idCard ? `<button type="button" class="btn btn-gold btn-sm" data-idcard="${esc(r.id)}">ID</button>` : ""}
+                      ${modDef.marksheet ? `<button type="button" class="btn btn-gold btn-sm" data-marksheet="${esc(r.id)}">মার্কশিট</button>` : ""}
+                      ${
+                        !r.isDeleted
+                          ? `<button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" data-archive="${esc(r.id)}">আর্কাইভ</button>`
+                          : `<button type="button" class="btn btn-outline btn-sm" style="color:var(--success)" data-restore="${esc(r.id)}">পুনরুদ্ধার</button>`
+                      }
+                    </td>
+                  </tr>
+                `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <span>পৃষ্ঠা ${toBnNumber(state.page)} / ${toBnNumber(totalPages)}</span>
+            <div>
+              <button type="button" class="btn btn-outline btn-sm" id="pgPrev" ${state.page <= 1 ? "disabled" : ""}>← আগের</button>
+              <button type="button" class="btn btn-outline btn-sm" id="pgNext" ${state.page >= totalPages ? "disabled" : ""}>পরের →</button>
+            </div>
+          </div>
+        `
+        }
+      </div>
+    `;
+
+    document.getElementById("admAddBtn").onclick = () => openRecordModal(null);
+    document.getElementById("admExportCsv").onclick = () => exportRowsToCsv(`${modDef.collection}_export`, filtered, cols);
+    document.getElementById("admPrintBtn").onclick = () => printReportHtml(modDef.title, cols, filtered);
+    document.getElementById("admSearchInput").oninput = (e) => { state.search = e.target.value; state.page = 1; drawTable(); };
+    document.getElementById("admStatusFilter").onchange = (e) => { state.statusFilter = e.target.value; state.page = 1; drawTable(); };
+    document.getElementById("admShowArchived").onchange = (e) => { state.showArchived = e.target.checked; drawTable(); };
+    const prev = document.getElementById("pgPrev");
+    const next = document.getElementById("pgNext");
+    if (prev) prev.onclick = () => { state.page--; drawTable(); };
+    if (next) next.onclick = () => { state.page++; drawTable(); };
+
+    container.querySelectorAll("[data-leave-approve], [data-leave-reject]").forEach((b) => {
+      b.onclick = async () => {
+        const reject = Boolean(b.dataset.leaveReject);
+        if (!confirm(reject ? "এই ছুটির আবেদন প্রত্যাখ্যান করবেন?" : "এই ছুটির আবেদন অনুমোদন করে গেটকিপারের কাছে পাঠাবেন?")) return;
+        try {
+          await decideLeaveAsApprover(session, b.dataset.leaveApprove || b.dataset.leaveReject, reject ? "reject" : "approve", reject ? "অ্যাডমিন কর্তৃক প্রত্যাখ্যাত" : "অ্যাডমিন কর্তৃক অনুমোদিত");
+          showToast(reject ? "আবেদন প্রত্যাখ্যান করা হয়েছে।" : "আবেদন অনুমোদিত; গেটকিপারের কাছে পাঠানো হয়েছে।");
+          await loadAndDraw();
+        } catch (err) { showToast(err.message, "error"); }
+      };
+    });
+    container.querySelectorAll("[data-view]").forEach((b) => {
+      b.onclick = () => openProfileModal(state.rows.find((x) => x.id === b.dataset.view));
+    });
+    container.querySelectorAll("[data-edit]").forEach((b) => {
+      b.onclick = () => openRecordModal(state.rows.find((x) => x.id === b.dataset.edit));
+    });
+    container.querySelectorAll("[data-idcard]").forEach((b) => {
+      b.onclick = () => printStudentIdCard(state.rows.find((x) => x.id === b.dataset.idcard));
+    });
+    container.querySelectorAll("[data-marksheet]").forEach((b) => {
+      b.onclick = () => printMarksheetHtml(state.rows.find((x) => x.id === b.dataset.marksheet));
+    });
+    container.querySelectorAll("[data-archive]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("আপনি কি এই রেকর্ডটি আর্কাইভ (Soft Delete) করতে চান?")) return;
+        try {
+          await archiveModuleRecord(modDef.collection, b.dataset.archive, session);
+          showToast("রেকর্ডটি নিরাপদে আর্কাইভ করা হয়েছে।");
+          loadAndDraw();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+    container.querySelectorAll("[data-restore]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await restoreModuleRecord(modDef.collection, b.dataset.restore, session);
+          showToast("রেকর্ডটি পুনরুদ্ধার করা হয়েছে।");
+          loadAndDraw();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  }
+
+  function openProfileModal(rec) {
+    if (!rec) return;
+    const rows = Object.entries(rec)
+      .filter(([k]) => !["createdAt", "updatedAt", "deletedAt"].includes(k))
+      .map(([k, v]) => `<tr><th style="width:36%">${esc(k)}</th><td>${esc(formatCell(v))}</td></tr>`)
+      .join("");
+    showModal(`প্রোফাইল বিবরণ — ${rec.name || rec.studentName || rec.title || rec.id}`, `
+      <div class="table-wrap"><table><tbody>${rows}</tbody></table></div>
+      <div style="margin-top:14px;display:flex;gap:8px;justify-content:flex-end;">
+        ${modDef.idCard ? `<button type="button" class="btn btn-gold btn-sm" id="profIdBtn">ID কার্ড প্রিন্ট</button>` : ""}
+        ${modDef.marksheet ? `<button type="button" class="btn btn-gold btn-sm" id="profMsBtn">মার্কশিট প্রিন্ট</button>` : ""}
+      </div>
+    `, () => {
+      const idBtn = document.getElementById("profIdBtn");
+      if (idBtn) idBtn.onclick = () => printStudentIdCard(rec);
+      const msBtn = document.getElementById("profMsBtn");
+      if (msBtn) msBtn.onclick = () => printMarksheetHtml(rec);
+    });
+  }
+
+  function openRecordModal(editingRec) {
+    const isEdit = Boolean(editingRec);
+    const formFieldsHtml = modDef.fields
+      .map((f) => {
+        const val = editingRec ? editingRec[f.name] ?? "" : "";
+        const req = f.required ? "required" : "";
+        if (f.type === "textarea") {
+          return `<div class="form-group"><label>${esc(f.label)}</label><textarea name="${f.name}" rows="2" ${req}>${esc(val)}</textarea></div>`;
+        }
+        if (f.type === "select") {
+          const opts = (f.options || []).map((o) => {
+            const p = parseOption(o);
+            return `<option value="${esc(p.value)}" ${String(val) === p.value ? "selected" : ""}>${esc(p.label)}</option>`;
+          }).join("");
+          return `<div class="form-group"><label>${esc(f.label)}</label><select name="${f.name}" ${req}>${opts}</select></div>`;
+        }
+        if (f.type === "csv_array") {
+          const strVal = Array.isArray(val) ? val.join(", ") : val;
+          return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="text" value="${esc(strVal)}" placeholder="উদা: classA, classB" ${req} /></div>`;
+        }
+        if (f.type === "file_image" || f.type === "file_doc") {
+          return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="text" value="${esc(val)}" placeholder="URL অথবা নিচে ফাইল নির্বাচন করুন" /><input data-upload-for="${f.name}" type="file" accept="${f.type === "file_image" ? "image/*" : "image/*,application/pdf"}" style="margin-top:4px;" /></div>`;
+        }
+        return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="${f.type}" value="${esc(val)}" ${req} /></div>`;
+      })
+      .join("");
+
+    showModal(isEdit ? `এডিট: ${modDef.title}` : `নতুন যোগ করুন: ${modDef.title}`, `
+      <form id="admDynamicForm" class="modal-form-grid">
+        ${formFieldsHtml}
+        <div class="modal-form-actions">
+          <button type="button" class="btn btn-outline btn-sm" id="admCancelBtn">বাতিল</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="admSaveBtn" style="width:auto;">সংরক্ষণ করুন</button>
+        </div>
+      </form>
+    `, () => {
+      document.getElementById("admCancelBtn").onclick = closeModal;
+      document.getElementById("admDynamicForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const saveBtn = document.getElementById("admSaveBtn");
+        saveBtn.disabled = true;
+        saveBtn.textContent = "সংরক্ষণ হচ্ছে...";
+        try {
+          const payload = {};
+          for (const f of modDef.fields) {
+            const raw = form.elements[f.name]?.value ?? "";
+            if (f.type === "number") payload[f.name] = raw === "" ? 0 : Number(raw);
+            else if (f.type === "csv_array") payload[f.name] = String(raw).split(",").map((x) => x.trim()).filter(Boolean);
+            else payload[f.name] = raw;
+          }
+
+          // Upload attached files to Firebase Storage if selected
+          for (const fileInput of form.querySelectorAll("input[type='file'][data-upload-for]")) {
+            const file = fileInput.files?.[0];
+            if (file) {
+              const url = await uploadAdminAsset(file, session.institutionId, modDef.collection);
+              payload[fileInput.dataset.uploadFor] = url;
+            }
+          }
+
+          await saveModuleRecord(modDef, payload, session, isEdit ? editingRec.id : null);
+          showToast(isEdit ? "তথ্য সফলভাবে আপডেট হয়েছে।" : "নতুন রেকর্ড সফলভাবে সংরক্ষিত হয়েছে।");
+          closeModal();
+          loadAndDraw();
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "সংরক্ষণ করুন";
+        }
+      };
+    });
+  }
+
+  await loadAndDraw();
+}
+
+// ==================== USER & ROLE MANAGEMENT (CLOUD FUNCTIONS) ====================
+export async function renderAdminUsersView(container, session) {
+  container.innerHTML = `<div class="page-head"><div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা</h1></div></div><div class="section-card"><div class="state-box">⏳ ব্যবহারকারী তালিকা লোড হচ্ছে...</div></div>`;
+  try {
+    const users = await listModuleRecords("users", session.institutionId, { includeArchived: true });
+    container.innerHTML = `
+      <div class="page-head">
+        <div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা (৬টি প্যানেল)</h1><p>Admin ছাড়া কেউ নিজের Permission বা Role পরিবর্তন করতে পারবে না।</p></div>
+        <button type="button" class="btn btn-primary btn-sm" id="usrCreateBtn">+ নতুন User তৈরি (Invite)</button>
+      </div>
+      <div class="section-card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>নাম</th><th>Email</th><th>Role</th><th>যুক্ত সন্তান (ID)</th><th>Status</th><th>অ্যাকশন</th></tr></thead>
+            <tbody>
+              ${users.map((u) => {
+                const uid = esc(u.uid || u.id || "");
+                const linked = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.join(", ") : "";
+                const curRole = u.role || "guardian";
+                return `
+                <tr>
+                  <td>${esc(u.displayName || "")}</td>
+                  <td>${esc(u.email || "")}</td>
+                  <td>
+                    <select class="inline-role-sel" data-role-select="${uid}" style="padding:4px 6px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;">
+                      ${["guardian","teacher","accountant","mushref","gatekeeper","admin","super_admin"].map((r) => `<option value="${r}" ${curRole === r ? "selected" : ""}>${r}</option>`).join("")}
+                    </select>
+                  </td>
+                  <td><small style="color:var(--text-muted);">${esc(linked || "—")}</small></td>
+                  <td><span class="status-tag ${u.status === "pending" ? "warn" : u.status === "suspended" || u.status === "disabled" ? "danger" : ""}">${esc(u.status)}</span></td>
+                  <td class="action-cell">
+                    ${u.status === "pending" ? `<button type="button" class="btn btn-primary btn-sm" style="width:auto;" data-approve="${uid}" data-role="${esc(curRole)}">অনুমোদন দিন</button>` : ""}
+                    <button type="button" class="btn btn-outline btn-sm" data-save-role="${uid}">Role সেভ</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-link-students="${uid}" data-current-linked="${esc(linked)}">সন্তান ID</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="active">Active</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="suspended">Suspend</button>
+                    <button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" data-status="${uid}" data-next="disabled">Disable</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-reset="${esc(u.email)}">Reset</button>
+                  </td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("usrCreateBtn").onclick = () => {
+      showModal("নতুন ব্যবহারকারী তৈরি (Cloud Function)", `
+        <form id="usrNewForm">
+          <div class="form-group"><label>পূর্ণ নাম</label><input name="displayName" required /></div>
+          <div class="form-group"><label>Email</label><input name="email" type="email" required /></div>
+          <div class="form-group"><label>মোবাইল</label><input name="phone" type="tel" /></div>
+          <div class="form-group"><label>Role / Panel</label>
+            <select name="role">
+              <option value="teacher">Teacher</option>
+              <option value="accountant">Accountant</option>
+              <option value="guardian">Guardian</option>
+              <option value="mushref">Mushrif</option>
+              <option value="gatekeeper">Gatekeeper</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm" style="width:auto;">তৈরি ও রিসেট লিংক পাঠান</button>
+        </form>
+      `, () => {
+        document.getElementById("usrNewForm").onsubmit = async (e) => {
+          e.preventDefault();
+          const f = e.target;
+          try {
+            const res = await adminCreateUser({
+              displayName: f.displayName.value.trim(),
+              email: f.email.value.trim(),
+              phone: f.phone.value.trim(),
+              role: f.role.value,
+              institutionId: session.institutionId,
+            });
+            showToast(`ব্যবহারকারী তৈরি সম্পন্ন! UID: ${res.uid}`);
+            closeModal();
+            renderAdminUsersView(container, session);
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        };
+      });
+    };
+
+    container.querySelectorAll("[data-approve]").forEach((b) => {
+      b.onclick = async () => {
+        const uid = b.dataset.approve;
+        const sel = container.querySelector(`[data-role-select="${uid}"]`);
+        const chosenRole = sel ? sel.value : (b.dataset.role || "guardian");
+        try {
+          await adminApprovePendingUser({
+            targetUid: uid,
+            institutionId: session.institutionId,
+            role: chosenRole,
+          });
+          showToast(`অ্যাকাউন্ট অনুমোদন সম্পন্ন (${chosenRole})।`);
+          renderAdminUsersView(container, session);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-save-role]").forEach((b) => {
+      b.onclick = async () => {
+        const uid = b.dataset.saveRole;
+        const sel = container.querySelector(`[data-role-select="${uid}"]`);
+        const chosenRole = sel ? sel.value : "guardian";
+        try {
+          await adminUpdateUserRoleAndStatus({
+            targetUid: uid,
+            institutionId: session.institutionId,
+            role: chosenRole,
+          });
+          showToast(`Role '${chosenRole}' সেভ হয়েছে।`);
+          renderAdminUsersView(container, session);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-link-students]").forEach((b) => {
+      b.onclick = async () => {
+        const uid = b.dataset.linkStudents;
+        const cur = b.dataset.currentLinked || "";
+        const val = prompt("ছাত্রের Document ID লিখুন (একাধিক হলে কমা দিয়ে দিন):", cur);
+        if (val === null) return;
+        const ids = val.split(",").map((x) => x.trim()).filter(Boolean);
+        try {
+          await adminUpdateUserRoleAndStatus({
+            targetUid: uid,
+            institutionId: session.institutionId,
+            linkedStudentIds: ids,
+          });
+          showToast("যুক্ত সন্তানের ID আপডেট হয়েছে।");
+          renderAdminUsersView(container, session);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-status]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await adminUpdateUserRoleAndStatus({
+            targetUid: b.dataset.status,
+            institutionId: session.institutionId,
+            status: b.dataset.next,
+          });
+          showToast(`স্ট্যাটাস '${b.dataset.next}' আপডেট হয়েছে।`);
+          renderAdminUsersView(container, session);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-reset]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await requestPasswordReset(b.dataset.reset);
+          showToast(`পাসওয়ার্ড রিসেট ইমেইল পাঠানো হয়েছে: ${b.dataset.reset}`);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+    });
+  } catch (err) {
+    container.innerHTML = `<div class="section-card"><div class="state-box error">লোড ব্যর্থ: ${esc(err.message)}</div></div>`;
+  }
+}
+
+// ==================== REPORTS & ANALYTICS HUB (12 REPORTS) ====================
+export async function renderAdminReportsView(container, session) {
+  container.innerHTML = `
+    <div class="page-head">
+      <div><h1>Reports & Analytics Hub</h1><p>১২টি মূল রিপোর্ট — বাস্তব Firestore ডেটা থেকে Excel/CSV ও PDF/Print</p></div>
+    </div>
+    <div class="kpi-grid">
+      ${ADMIN_REPORT_TYPES.map((rep) => `
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(rep.label)}</div>
+          <div class="kpi-sub" style="margin:6px 0 10px;">Collection: <code>${esc(rep.collection)}</code></div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-outline btn-sm" data-rep-csv="${esc(rep.collection)}" data-rep-name="${esc(rep.id)}">Excel/CSV</button>
+            <button type="button" class="btn btn-gold btn-sm" data-rep-pdf="${esc(rep.collection)}" data-rep-name="${esc(rep.label)}">PDF/Print</button>
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+
+  container.querySelectorAll("[data-rep-csv]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        const rows = await listModuleRecords(b.dataset.repCsv, session.institutionId);
+        if (!rows.length) return showToast("কোনো ডেটা পাওয়া যায়নি।", "error");
+        exportRowsToCsv(b.dataset.repName, rows);
+        showToast("CSV রিপোর্ট ডাউনলোড হয়েছে।");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  });
+
+  container.querySelectorAll("[data-rep-pdf]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        const rows = await listModuleRecords(b.dataset.repPdf, session.institutionId);
+        if (!rows.length) return showToast("কোনো ডেটা পাওয়া যায়নি।", "error");
+        const headers = Object.keys(rows[0]).filter((k) => !["createdAt", "updatedAt", "institutionId"].includes(k)).slice(0, 7);
+        printReportHtml(b.dataset.repName, headers, rows);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  });
+}
+
+// ==================== SYSTEM SETTINGS ====================
+export async function renderAdminSettingsView(container, session) {
+  container.innerHTML = `<div class="page-head"><div><h1>System Settings</h1></div></div><div class="section-card"><div class="state-box">⏳ সেটিংস লোড হচ্ছে...</div></div>`;
+  try {
+    const s = await loadInstitutionSettings(session.institutionId);
+    container.innerHTML = `
+      <div class="page-head"><div><h1>System Settings</h1><p>প্রতিষ্ঠানের নাম, লোগো, শিক্ষাবর্ষ ও থিম নিয়ন্ত্রণ</p></div></div>
+      <div class="section-card">
+        <form id="sysSettingsForm" class="modal-form-grid">
+          <div class="form-group"><label>প্রতিষ্ঠানের নাম</label><input name="name" value="${esc(s.name || "")}" required /></div>
+          <div class="form-group"><label>ঠিকানা</label><input name="address" value="${esc(s.address || "")}" /></div>
+          <div class="form-group"><label>যোগাযোগ ফোন</label><input name="phone" value="${esc(s.phone || "")}" /></div>
+          <div class="form-group"><label>Email</label><input name="email" type="email" value="${esc(s.email || "")}" /></div>
+          <div class="form-group"><label>লোগো URL / ফাইল</label><input name="logoUrl" value="${esc(s.logoUrl || "")}" /><input id="logoFileInput" type="file" accept="image/*" style="margin-top:4px;" /></div>
+          <div class="form-group"><label>সক্রিয় শিক্ষাবর্ষ</label><input name="academicYear" value="${esc(s.academicYear || "2027")}" /></div>
+          <div class="form-group"><label>Attendance নীতি</label><input name="attendanceNote" value="${esc(s.attendanceNote || "")}" placeholder="উদা: সকাল ৮:৩০ পর্যন্ত উপস্থিত" /></div>
+          <div class="form-group"><label>Result নীতি (Pass Marks)</label><input name="defaultPassMarks" type="number" value="${esc(s.defaultPassMarks ?? 40)}" /></div>
+          <div class="form-group"><label>Primary Theme Color</label><input name="primaryColor" type="color" value="${esc(s.primaryColor || "#064e3b")}" /></div>
+          <div class="form-group"><label>Gold Accent Color</label><input name="accentColor" type="color" value="${esc(s.accentColor || "#c99a2e")}" /></div>
+          <div class="form-group">
+            <label>⏰ লাইভ ঘড়ি ও তারিখ প্রদর্শন</label>
+            <select name="topbarClockMode" id="topbarClockModeSel">
+              <option value="all" ${(s.topbarClockMode || "all") === "all" ? "selected" : ""}>সকল প্যানেলে দেখান</option>
+              <option value="off" ${s.topbarClockMode === "off" ? "selected" : ""}>বন্ধ রাখুন (কোথাও না)</option>
+              <option value="admin_only" ${s.topbarClockMode === "admin_only" ? "selected" : ""}>শুধু অ্যাডমিন প্যানেলে</option>
+              <option value="staff_only" ${s.topbarClockMode === "staff_only" ? "selected" : ""}>শুধু স্টাফ প্যানেলে (অভিভাবক বাদে)</option>
+              <option value="custom" ${s.topbarClockMode === "custom" ? "selected" : ""}>নির্দিষ্ট প্যানেল বাছাই করুন</option>
+            </select>
+            <div id="clockPanelsWrap" style="margin-top:8px;display:${s.topbarClockMode === "custom" ? "flex" : "none"};flex-wrap:wrap;gap:8px;font-size:0.82rem;">
+              ${[["admin","অ্যাডমিন"],["teacher","শিক্ষক"],["accountant","হিসাবরক্ষক"],["guardian","অভিভাবক"],["mushref","মুশরেফ"],["gatekeeper","গেটকিপার"]].map(([k,lbl]) => {
+                const arr = Array.isArray(s.topbarClockPanels) ? s.topbarClockPanels : ["admin","teacher","guardian"];
+                return `<label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" name="clockPanel" value="${k}" ${arr.includes(k) ? "checked" : ""} />${lbl}</label>`;
+              }).join("")}
+            </div>
+          </div>
+          <div class="modal-form-actions">
+            <button type="submit" class="btn btn-primary btn-sm" style="width:auto;">সেটিংস সংরক্ষণ করুন</button>
+          </div>
+        </form>
+      </div>
+    `;
+    const cmSel = document.getElementById("topbarClockModeSel");
+    const cpWrap = document.getElementById("clockPanelsWrap");
+    if (cmSel && cpWrap) {
+      cmSel.onchange = () => { cpWrap.style.display = cmSel.value === "custom" ? "flex" : "none"; };
+    }
+    document.getElementById("sysSettingsForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        const payload = {
+          name: f.name.value.trim(),
+          address: f.address.value.trim(),
+          phone: f.phone.value.trim(),
+          email: f.email.value.trim(),
+          logoUrl: f.logoUrl.value.trim(),
+          academicYear: f.academicYear.value.trim(),
+          attendanceNote: f.attendanceNote.value.trim(),
+          defaultPassMarks: Number(f.defaultPassMarks.value || 40),
+          primaryColor: f.primaryColor.value,
+          accentColor: f.accentColor.value,
+          topbarClockMode: f.topbarClockMode ? f.topbarClockMode.value : "all",
+          topbarClockPanels: Array.from(f.querySelectorAll('input[name="clockPanel"]:checked')).map((el) => el.value),
+        };
+        const logoFile = document.getElementById("logoFileInput").files?.[0];
+        if (logoFile) {
+          payload.logoUrl = await uploadAdminAsset(logoFile, session.institutionId, "branding");
+        }
+        await saveInstitutionSettings(session.institutionId, payload, session);
+        if (typeof window.applyInstitutionBranding === "function") {
+          window.applyInstitutionBranding(payload);
+        }
+        if (typeof window.applyTopbarClockSettings === "function") {
+          window.applyTopbarClockSettings(payload);
+        }
+        showToast("সিস্টেম সেটিংস সফলভাবে সংরক্ষিত হয়েছে।");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  } catch (err) {
+    container.innerHTML = `<div class="section-card"><div class="state-box error">সেটিংস লোড ব্যর্থ: ${esc(err.message)}</div></div>`;
+  }
+}

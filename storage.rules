@@ -1,0 +1,59 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.accountStatus == 'active';
+    }
+
+    function sameInstitution(instId) {
+      return isSignedIn() && request.auth.token.institutionId == instId;
+    }
+
+    function isAdmin(instId) {
+      return sameInstitution(instId) && request.auth.token.role in ['admin', 'super_admin'];
+    }
+
+    function isValidImage() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    function isValidDoc() {
+      return request.resource.size < 10 * 1024 * 1024
+        && (request.resource.contentType.matches('application/pdf')
+          || request.resource.contentType.matches('image/.*'));
+    }
+
+    // Institution branding / logo
+    match /institutions/{instId}/branding/{fileName} {
+      allow read: if sameInstitution(instId);
+      allow write: if isAdmin(instId) && isValidImage();
+    }
+
+    // Student photos
+    match /institutions/{instId}/students/{studentId}/{fileName} {
+      allow read: if sameInstitution(instId);
+      allow write: if isAdmin(instId) && isValidImage();
+    }
+
+    // Teacher & employee photos
+    match /institutions/{instId}/staff/{staffId}/{fileName} {
+      allow read: if sameInstitution(instId);
+      allow write: if isAdmin(instId) && isValidImage();
+    }
+
+    // Notices, academic PDFs, certificates, receipts
+    match /institutions/{instId}/documents/{category}/{fileName} {
+      allow read: if sameInstitution(instId);
+      allow write: if (isAdmin(instId)
+        || (sameInstitution(instId) && request.auth.token.role in ['accountant', 'teacher'] && category in ['receipts', 'lessons', 'academic']))
+        && isValidDoc();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

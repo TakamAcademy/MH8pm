@@ -1,0 +1,39 @@
+{
+  "name": "মাদ্রাসা ম্যানেজমেন্ট ERP সিস্টেম",
+  "short_name": "Madrasa ERP",
+  "description": "ছয়-প্যানেল মাদ্রাসা ম্যানেজমেন্ট ERP (Admin, Teacher, Accountant, Guardian, Mushrif, Gatekeeper)",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4faf7",
+  "theme_color": "#0b6e4f",
+  "lang": "bn",
+  "dir": "ltr",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

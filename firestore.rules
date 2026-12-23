@@ -1,0 +1,683 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions (Multi-Tenant Isolation + Strict RBAC)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasClaimRole(roles) {
+      return isSignedIn()
+        && request.auth.token.role != null
+        && (request.auth.token.role in roles);
+    }
+
+    function currentInstitutionId() {
+      return request.auth.token.institutionId;
+    }
+
+    function isActiveStatus() {
+      return isSignedIn()
+        && request.auth.token.accountStatus == 'active';
+    }
+
+    function sameInstitution(instId) {
+      return isSignedIn()
+        && currentInstitutionId() != null
+        && instId == currentInstitutionId();
+    }
+
+    function isSuperAdmin() {
+      return isActiveStatus() && hasClaimRole(['super_admin']);
+    }
+
+    function isAdmin(instId) {
+      return isSuperAdmin() || (
+        isActiveStatus()
+        && hasClaimRole(['admin'])
+        && sameInstitution(instId)
+      );
+    }
+
+    function isRoleInInst(roles, instId) {
+      return isSuperAdmin() || (
+        isActiveStatus()
+        && hasClaimRole(roles)
+        && sameInstitution(instId)
+      );
+    }
+
+    function isOwnUser(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAssignedTeacherClass(classId, instId) {
+      return isRoleInInst(['teacher'], instId)
+        && request.auth.token.assignedClassIds != null
+        && (classId in request.auth.token.assignedClassIds);
+    }
+
+    function isLinkedGuardianOf(studentId, instId) {
+      return isRoleInInst(['guardian'], instId)
+        && request.auth.token.linkedStudentIds != null
+        && (studentId in request.auth.token.linkedStudentIds);
+    }
+
+    function notDeleted(data) {
+      return !('isDeleted' in data) || data.isDeleted == false;
+    }
+
+    // Disallow changing institutionId or forging immutable audit fields
+    function keepsInstitution() {
+      return request.resource.data.institutionId == resource.data.institutionId;
+    }
+
+    // =========================================================================
+    // 1. System Bootstrap Lock (Cloud Functions Admin SDK Only)
+    // =========================================================================
+    match /system_bootstrap/{docId} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 2. Institutions
+    // =========================================================================
+    match /institutions/{institutionId} {
+      allow read: if isSuperAdmin() || (isActiveStatus() && sameInstitution(institutionId));
+      allow create: if isSuperAdmin();
+      allow update: if isAdmin(institutionId);
+      allow delete: if false; // Soft delete only
+    }
+
+    // =========================================================================
+    // 3. Users (Strict Self-Registration & Admin-Only Role Changes)
+    // =========================================================================
+    match /users/{uid} {
+      allow read: if isOwnUser(uid) || isAdmin(resource.data.institutionId);
+
+      // Self-registration: MUST stay pending, role cannot be admin/super_admin
+      allow create: if isOwnUser(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.role == 'guardian'
+        && request.resource.data.institutionId is string;
+
+      // Users can update ONLY non-privileged profile fields on themselves.
+      // Role, status, permissions, institutionId changes MUST go via Cloud Functions (Admin SDK).
+      allow update: if isOwnUser(uid)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.institutionId == resource.data.institutionId
+        && request.resource.data.linkedStudentIds == resource.data.linkedStudentIds
+        && request.resource.data.assignedClassIds == resource.data.assignedClassIds;
+
+      allow delete: if false; // Soft delete / disable via Cloud Functions
+    }
+
+    // =========================================================================
+    // 4. Roles & Permissions
+    // =========================================================================
+    match /roles/{roleId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /permissions/{permId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 5. People: Students, Guardians, Teachers, Employees
+    // =========================================================================
+    match /students/{studentId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isLinkedGuardianOf(studentId, resource.data.institutionId)
+        || isRoleInInst(['accountant', 'mushrif'], resource.data.institutionId)
+        || (isRoleInInst(['gatekeeper'], resource.data.institutionId) && notDeleted(resource.data));
+      allow create: if isAdmin(request.resource.data.institutionId);
+      allow update: if isAdmin(resource.data.institutionId) && keepsInstitution();
+      allow delete: if false; // Soft delete only
+    }
+
+    match /guardians/{guardianId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['teacher', 'mushrif', 'accountant'], resource.data.institutionId)
+        || (isActiveStatus() && sameInstitution(resource.data.institutionId) && resource.data.userUid == request.auth.uid);
+      allow create: if isAdmin(request.resource.data.institutionId);
+      allow update: if isAdmin(resource.data.institutionId) && keepsInstitution();
+      allow delete: if false;
+    }
+
+    match /teachers/{teacherId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /employees/{employeeId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['accountant'], resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 6. Academics: Classes, Subjects, Enrollments, Attendance, Routines, Lessons
+    // =========================================================================
+    match /classes/{classId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /attendance/{attendanceId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isRoleInInst(['mushrif'], resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /routines/{routineId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /lessons/{lessonId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /academic_records/{recordId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 7. Exams, Marks & Results
+    // =========================================================================
+    match /exams/{examId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /marks/{markId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /results/{resultId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || (isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId) && resource.data.status == 'published');
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 8. Financial Collections (Strict Accountant + Admin Only)
+    // =========================================================================
+    match /fee_types/{feeTypeId} {
+      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+        || isRoleInInst(['guardian'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      // Direct client writes blocked — use atomic Cloud Function recordFinancialPayment
+      allow write: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow read, create, update: if isRoleInInst(['accountant', 'admin'],
+        request.method == 'create' ? request.resource.data.institutionId : resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /salaries/{salaryId} {
+      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /donations/{donationId} {
+      allow read, create, update: if isRoleInInst(['accountant', 'admin'],
+        request.method == 'create' ? request.resource.data.institutionId : resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 9. Residential (Strict Mushrif + Admin Only)
+    // =========================================================================
+    match /residential/{resId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /meals/{mealId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 10. Leave Requests & Gate Pass Workflow + Visitors
+    // =========================================================================
+    match /leave_requests/{leaveId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['mushref', 'gatekeeper'], resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
+
+      // Guardian or Admin submits initial request
+      allow create: if (isLinkedGuardianOf(request.resource.data.studentId, request.resource.data.institutionId)
+        || isAdmin(request.resource.data.institutionId))
+        && request.resource.data.status == 'pending_teacher'
+        && request.resource.data.statusRank == 1;
+
+      // Strict workflow transition locks
+      allow update: if keepsInstitution() && (
+        // Teacher: pending_teacher -> pending_mushref / rejected
+        (isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+          && resource.data.status == 'pending_teacher'
+          && request.resource.data.status in ['pending_mushref', 'rejected'])
+        ||
+        // Mushref or Admin: pending_mushref -> approved_for_gate / rejected
+        (isRoleInInst(['mushref', 'admin'], resource.data.institutionId)
+          && resource.data.status == 'pending_mushref'
+          && request.resource.data.status in ['approved_for_gate', 'rejected'])
+        ||
+        // Gatekeeper: approved_for_gate -> exited -> returned
+        (isRoleInInst(['gatekeeper'], resource.data.institutionId)
+          && (
+            (resource.data.status == 'approved_for_gate' && request.resource.data.status == 'exited')
+            || (resource.data.status == 'exited' && request.resource.data.status == 'returned')
+          ))
+        ||
+        isAdmin(resource.data.institutionId)
+      );
+
+      allow delete: if false;
+    }
+
+    match /gate_logs/{logId} {
+      allow read: if isRoleInInst(['gatekeeper', 'mushref', 'admin'], resource.data.institutionId);
+      allow create: if isRoleInInst(['gatekeeper', 'admin'], request.resource.data.institutionId);
+      allow update: if isAdmin(resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /visitors/{visitorId} {
+      allow read: if isRoleInInst(['gatekeeper', 'mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['gatekeeper', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 11. Communication: Notices, Complaints, Notifications
+    // =========================================================================
+    match /notices/{noticeId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isRoleInInst(['mushref'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /complaints/{complaintId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || (isActiveStatus() && sameInstitution(resource.data.institutionId) && (
+          resource.data.createdBy == request.auth.uid
+          || 'all' in resource.data.targetRoles
+          || request.auth.token.role in resource.data.targetRoles
+        ));
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId);
+      allow update: if isAdmin(resource.data.institutionId)
+        || (isActiveStatus() && sameInstitution(resource.data.institutionId)
+          && request.auth.token.role in resource.data.targetRoles);
+      allow delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || (isActiveStatus() && sameInstitution(resource.data.institutionId) && (
+          request.auth.uid in resource.data.targetUids
+          || request.auth.token.role in resource.data.targetRoles
+        ));
+      allow create: if isAdmin(request.resource.data.institutionId)
+        || isRoleInInst(['teacher', 'mushref', 'accountant', 'gatekeeper'], request.resource.data.institutionId);
+      allow update: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 12. Developer Mode Engine: Modules, Forms, Pages, Workflows, Versions
+    // =========================================================================
+    match /modules/{moduleId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /forms/{formId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /pages/{pageId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /workflows/{workflowId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /system_versions/{versionId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 13. Immutable Audit Logs (Append-Only)
+    // =========================================================================
+    match /audit_logs/{logId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['mushref'], resource.data.institutionId);
+      allow create: if isActiveStatus()
+        && sameInstitution(request.resource.data.institutionId)
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false; // Strictly immutable
+    }
+
+    // =========================================================================
+    // 14. Accountant Extended Financial Collections (Phase 06)
+    // =========================================================================
+    match /bank_accounts/{docId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['accountant'], resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isRoleInInst(['accountant'], request.resource.data.institutionId);
+      allow delete: if false; // Never hard-delete financial records
+    }
+
+    match /budgets/{docId} {
+      allow read: if isAdmin(resource.data.institutionId)
+        || isRoleInInst(['accountant'], resource.data.institutionId);
+      allow create, update: if isAdmin(request.resource.data.institutionId)
+        || isRoleInInst(['accountant'], request.resource.data.institutionId);
+      allow delete: if false; // Never hard-delete financial records
+    }
+
+    // =========================================================================
+    // 15. Mushrif Residential Extended Collections (Phase 08)
+    // =========================================================================
+    match /hostels/{docId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /room_allocations/{docId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /meal_menus/{docId} {
+      allow read: if isRoleInInst(['mushref', 'admin', 'guardian'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /food_purchases/{docId} {
+      allow read: if isRoleInInst(['mushref', 'accountant', 'admin'], resource.data.institutionId);
+      allow create: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /health_records/{docId} {
+      // Strictly sensitive medical info: Admin & Mushref only
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /discipline_records/{docId} {
+      allow read: if isRoleInInst(['mushref', 'admin'], resource.data.institutionId);
+      allow create, update: if isRoleInInst(['mushref', 'admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 16. Gatekeeper Extended Security Collections (Phase 09)
+    // =========================================================================
+    match /handover_records/{docId} {
+      allow read: if isRoleInInst(['gatekeeper', 'mushref', 'admin'], resource.data.institutionId);
+      allow create: if isRoleInInst(['gatekeeper', 'admin'], request.resource.data.institutionId);
+      allow update, delete: if false; // Chain of custody is immutable
+    }
+
+    match /incident_reports/{docId} {
+      allow read: if isRoleInInst(['gatekeeper', 'mushref', 'admin'], resource.data.institutionId);
+      allow create: if isRoleInInst(['gatekeeper', 'mushref', 'admin'], request.resource.data.institutionId);
+      allow update: if isRoleInInst(['admin'], request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /staff_gate_logs/{docId} {
+      allow read: if isRoleInInst(['gatekeeper', 'admin'], resource.data.institutionId);
+      allow create: if isRoleInInst(['gatekeeper', 'admin'], request.resource.data.institutionId);
+      allow update, delete: if false; // Separate from official attendance
+    }
+
+    // =========================================================================
+    // 17. Developer Mode & Visual System Builder Collections (Phase 10)
+    //     STRICTLY SUPER ADMIN ONLY for writes! No hard deletes!
+    // =========================================================================
+    function isSuperAdminInInst(instId) {
+      return isActiveStatus()
+        && request.auth.token.role == 'super_admin'
+        && sameInstitution(instId);
+    }
+
+    match /module_configs/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /form_schemas/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /field_definitions/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /page_layouts/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /menu_configs/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /permission_configs/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /workflow_configs/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /notification_configs/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /published_versions/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow update, delete: if false; // Immutable version history
+    }
+
+    match /custom_form_submissions/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 18. Phase 12 Monitoring, Maintenance, Backup, Change Requests & Releases
+    // =========================================================================
+    match /system_errors/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId);
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId);
+      allow update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /maintenance_tasks/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /backup_logs/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /change_requests/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId)
+        || (isActiveStatus() && resource.data.requestingUid == request.auth.uid);
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId);
+      allow update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /release_logs/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // =========================================================================
+    // 19. Phase 14 Advanced Automation, Smart Reports & Assistant Query Logs
+    // =========================================================================
+    match /automations/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId) || isAdmin(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /automation_executions/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /automation_errors/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId);
+      allow create, update: if isSuperAdminInInst(request.resource.data.institutionId);
+      allow delete: if false;
+    }
+
+    match /saved_reports/{docId} {
+      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId)
+        && (isSuperAdminInInst(resource.data.institutionId) || isAdmin(resource.data.institutionId) || resource.data.ownerUid == request.auth.uid);
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId)
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isActiveStatus() && sameInstitution(resource.data.institutionId)
+        && (isSuperAdminInInst(resource.data.institutionId) || resource.data.ownerUid == request.auth.uid);
+      allow delete: if false;
+    }
+
+    match /assistant_query_logs/{docId} {
+      allow read: if isSuperAdminInInst(resource.data.institutionId);
+      allow create: if isActiveStatus() && sameInstitution(request.resource.data.institutionId)
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Default Deny Everything Else
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
