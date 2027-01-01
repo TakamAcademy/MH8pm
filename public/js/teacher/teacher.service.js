@@ -15,7 +15,6 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
-  runTransaction,
   query,
   where,
   serverTimestamp,
@@ -25,11 +24,19 @@ import { initFirebase } from "../firebase-init.js";
 import { logAuditEvent } from "../audit-service.js";
 import { todayIsoDate, clearDashboardCache } from "../dashboard-service.js";
 
+function isPrivilegedRole(role) {
+  return ["developer", "super_admin", "admin"].includes(role);
+}
+
+function getStrictAssignedClassIds(session) {
+  return Array.isArray(session.assignedClassIds) ? session.assignedClassIds.filter(Boolean) : [];
+}
+
 function assertClassAccess(session, classId) {
-  if (["super_admin", "admin"].includes(session.role)) return;
-  const assigned = Array.isArray(session.assignedClassIds) ? session.assignedClassIds : [];
-  if (assigned.length > 0 && classId && !assigned.includes(classId)) {
-    throw new Error(`অননুমোদিত শ্রেণি (${classId})! আপনি শুধু নিজের Assigned Class পরিচালনা করতে পারবেন।`);
+  if (isPrivilegedRole(session.role)) return;
+  const assigned = getStrictAssignedClassIds(session);
+  if (!assigned.length || !classId || !assigned.includes(classId)) {
+    throw new Error(`অননুমোদিত শ্রেণি (${classId || "অনির্ধারিত"})! একজন শ্রেণি শিক্ষক কেবল নিজের নির্ধারিত শ্রেণির তথ্য দেখতে ও পরিচালনা করতে পারবেন।`);
   }
 }
 
@@ -51,28 +58,30 @@ export async function loadTeacherProfile(session) {
 
 export async function loadAssignedClasses(session) {
   const classes = await listInstDocs("classes", session.institutionId, [], 100);
-  const assigned = Array.isArray(session.assignedClassIds) ? session.assignedClassIds : [];
-  if (["super_admin", "admin"].includes(session.role) || assigned.length === 0) return classes;
-  return classes.filter((c) => assigned.includes(c.id) || assigned.includes(c.name));
+  if (isPrivilegedRole(session.role)) return classes;
+  const assigned = getStrictAssignedClassIds(session);
+  if (assigned.length === 0) return [];
+  return classes.filter((c) => assigned.includes(c.id));
 }
 
 export async function loadAssignedSubjects(session) {
   const subjects = await listInstDocs("subjects", session.institutionId, [], 200);
-  const assigned = Array.isArray(session.assignedClassIds) ? session.assignedClassIds : [];
-  if (["super_admin", "admin"].includes(session.role) || assigned.length === 0) return subjects;
-  return subjects.filter((s) => assigned.includes(s.classId) || s.teacherId === session.uid);
+  if (isPrivilegedRole(session.role)) return subjects;
+  const assigned = getStrictAssignedClassIds(session);
+  return subjects.filter((s) => (assigned.length > 0 && assigned.includes(s.classId)) || s.teacherId === session.uid);
 }
 
 export async function loadClassStudents(session, classId = "", section = "") {
-  if (classId) assertClassAccess(session, classId);
+  const assigned = getStrictAssignedClassIds(session);
+  if (!isPrivilegedRole(session.role)) {
+    if (assigned.length === 0) return [];
+    if (classId) assertClassAccess(session, classId);
+  }
   const students = await listInstDocs("students", session.institutionId, [], 600);
-  const assigned = Array.isArray(session.assignedClassIds) ? session.assignedClassIds : [];
   return students
     .filter((s) => {
       if (classId && s.classId !== classId) return false;
-      if (!classId && !["super_admin", "admin"].includes(session.role) && assigned.length > 0) {
-        if (!assigned.includes(s.classId)) return false;
-      }
+      if (!isPrivilegedRole(session.role) && !assigned.includes(s.classId)) return false;
       if (section && s.section !== section) return false;
       return true;
     })
@@ -81,7 +90,9 @@ export async function loadClassStudents(session, classId = "", section = "") {
 
 export async function loadTeacherRoutines(session) {
   const routines = await listInstDocs("routines", session.institutionId, [], 200);
-  return routines.filter((r) => !r.teacherId || r.teacherId === session.uid || (session.assignedClassIds || []).includes(r.classId));
+  if (isPrivilegedRole(session.role)) return routines;
+  const assigned = getStrictAssignedClassIds(session);
+  return routines.filter((r) => r.teacherId === session.uid || (assigned.length > 0 && assigned.includes(r.classId)));
 }
 
 export async function loadTeacherOverview(session) {
@@ -100,9 +111,15 @@ export async function loadTeacherOverview(session) {
     listInstDocs("notifications", session.institutionId, [], 20),
   ]);
 
-  const present = attendance.filter((a) => a.state === "present").length;
-  const absent = attendance.filter((a) => a.state === "absent").length;
-  const submittedExams = new Set(marks.map((m) => m.examId));
+  const assigned = getStrictAssignedClassIds(session);
+  const inScope = (r) => isPrivilegedRole(session.role) || (assigned.length > 0 && assigned.includes(r.classId));
+  const scopedAtt = attendance.filter((a) => inScope(a) || (a.personType === "teacher" && a.personId === session.uid));
+  const scopedLessons = lessons.filter(inScope);
+  const scopedQuran = quranLogs.filter(inScope);
+  const scopedMarks = marks.filter(inScope);
+  const present = scopedAtt.filter((a) => a.state === "present").length;
+  const absent = scopedAtt.filter((a) => a.state === "absent").length;
+  const submittedExams = new Set(scopedMarks.map((m) => m.examId));
   const pendingMarksCount = exams.filter((e) => e.status !== "completed" && !submittedExams.has(e.id)).length;
   const myNotifs = notifications.filter((n) => (n.targetUids || []).includes(session.uid) || (n.targetRoles || []).includes("teacher"));
 
@@ -113,10 +130,10 @@ export async function loadTeacherOverview(session) {
     routines,
     present,
     absent,
-    pendingAttendance: classes.length > 0 && attendance.length === 0 ? classes.length : 0,
+    pendingAttendance: classes.length > 0 && scopedAtt.length === 0 ? classes.length : 0,
     pendingMarksCount,
-    lessons: lessons.slice(0, 8),
-    quranCount: quranLogs.length,
+    lessons: scopedLessons.slice(0, 8),
+    quranCount: scopedQuran.length,
     notices: notices.slice(0, 5),
     notifications: myNotifs.slice(0, 8),
   };
@@ -174,10 +191,45 @@ export async function saveBatchAttendance(session, { classId, section = "", date
 }
 
 export async function listAttendanceRecords(session, classId = "", date = "") {
+  if (!isPrivilegedRole(session.role) && classId) assertClassAccess(session, classId);
   const extra = [];
   if (date) extra.push(where("date", "==", date));
   const rows = await listInstDocs("attendance", session.institutionId, extra, 500);
-  return rows.filter((r) => !classId || r.classId === classId);
+  const assigned = getStrictAssignedClassIds(session);
+  return rows.filter((r) => {
+    if (!isPrivilegedRole(session.role)) {
+      const isOwnSelf = r.personType === "teacher" && r.personId === session.uid;
+      if (!isOwnSelf && (!assigned.length || !assigned.includes(r.classId))) return false;
+    }
+    return !classId || r.classId === classId;
+  });
+}
+
+
+// ==================== TEACHER SELF ATTENDANCE ====================
+export async function saveTeacherSelfAttendance(session, state = "present", note = "") {
+  if (session.role !== "teacher") throw new Error("শুধু শিক্ষক নিজ হাজিরা দিতে পারবেন।");
+  const { db } = initFirebase();
+  const date = todayIsoDate();
+  const detId = `teacher_${session.uid}_${date}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const ref = doc(db, "attendance", detId);
+  await setDoc(ref, {
+    institutionId: session.institutionId, personType: "teacher", personId: session.uid,
+    teacherId: session.uid, teacherName: session.displayName || session.email || "শিক্ষক",
+    date, session: "full_day", state, remarks: String(note || ""),
+    recordedBy: session.uid, isDeleted: false, status: "active",
+    createdAt: serverTimestamp(), createdBy: session.uid, updatedAt: serverTimestamp(), updatedBy: session.uid,
+  }, { merge: true });
+  await logAuditEvent({ institutionId: session.institutionId, actorUid: session.uid, actorRole: session.role,
+    action: "TEACHER_SELF_ATTENDANCE", entityCollection: "attendance", entityId: detId,
+    summary: `Teacher self attendance ${state} on ${date}` });
+  clearDashboardCache();
+  return detId;
+}
+
+export async function loadTeacherSelfAttendance(session) {
+  const rows = await listInstDocs("attendance", session.institutionId, [where("personType", "==", "teacher"), where("personId", "==", session.uid)], 60);
+  return rows.sort((a,b) => String(b.date || "").localeCompare(String(a.date || "")));
 }
 
 // ==================== LESSON PLAN, TEACHING REPORT & HOMEWORK ====================
@@ -209,7 +261,11 @@ export async function saveLessonRecord(session, payload) {
 
 export async function listTeacherLessons(session, type = "") {
   const rows = await listInstDocs("lessons", session.institutionId, [], 200);
-  return rows.filter((r) => !type || r.type === type);
+  const assigned = getStrictAssignedClassIds(session);
+  return rows.filter((r) => {
+    if (!isPrivilegedRole(session.role) && (!assigned.length || !assigned.includes(r.classId))) return false;
+    return !type || r.type === type;
+  });
 }
 
 // ==================== QURAN, HIFZ & NAZERA ====================
@@ -241,7 +297,11 @@ export async function saveQuranRecord(session, payload) {
 
 export async function listQuranRecords(session, track = "") {
   const rows = await listInstDocs("academic_records", session.institutionId, [], 300);
-  return rows.filter((r) => !track || r.track === track);
+  const assigned = getStrictAssignedClassIds(session);
+  return rows.filter((r) => {
+    if (!isPrivilegedRole(session.role) && (!assigned.length || !assigned.includes(r.classId))) return false;
+    return !track || r.track === track;
+  });
 }
 
 // ==================== EXAM MARKS ENTRY (STRICT VALIDATION) ====================
@@ -347,7 +407,7 @@ export async function listTeacherLeaves(session) {
   const rows = await listInstDocs("leave_requests", session.institutionId, [], 200);
   return {
     myLeaves: rows.filter((l) => l.applicantUid === session.uid || l.createdBy === session.uid),
-    studentPending: rows.filter((l) => l.status === "pending_teacher"),
+    studentPending: rows.filter((l) => l.status === "pending_teacher" && (isPrivilegedRole(session.role) || (getStrictAssignedClassIds(session).length > 0 && getStrictAssignedClassIds(session).includes(l.classId)))),
   };
 }
 
@@ -361,19 +421,13 @@ export async function decideStudentLeaveAsTeacher(session, leaveId, approve, not
 
   const nextStatus = approve ? "pending_mushref" : "rejected";
   const nextRank = approve ? 2 : 99;
-  await runTransaction(db, async (tx) => {
-    const fresh = await tx.get(ref);
-    if (!fresh.exists() || fresh.data().institutionId !== session.institutionId) throw new Error("আবেদনটি পাওয়া যায়নি।");
-    if (fresh.data().status !== "pending_teacher") throw new Error("এই আবেদনটি ইতিমধ্যে সিদ্ধান্তপ্রাপ্ত হয়েছে।");
-    tx.update(ref, {
-      status: nextStatus,
-      statusRank: nextRank,
-      teacherNote: note,
-      teacherApprovedBy: session.uid,
-      workflowTrail: [...(Array.isArray(fresh.data().workflowTrail) ? fresh.data().workflowTrail : []), { step: approve ? "teacher_approved" : "teacher_rejected", by: session.uid, role: session.role, at: new Date().toISOString(), note }],
-      updatedAt: serverTimestamp(),
-      updatedBy: session.uid,
-    });
+  await updateDoc(ref, {
+    status: nextStatus,
+    statusRank: nextRank,
+    teacherNote: note,
+    teacherApprovedBy: session.uid,
+    updatedAt: serverTimestamp(),
+    updatedBy: session.uid,
   });
   await logAuditEvent({
     institutionId: session.institutionId,

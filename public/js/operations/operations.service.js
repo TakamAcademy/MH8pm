@@ -42,7 +42,7 @@ function instIdOf(session) {
 
 function assertSuperAdmin(session) {
   const instId = instIdOf(session);
-  if (session.role !== "super_admin") {
+  if (!["developer", "super_admin"].includes(session.role)) {
     throw new Error("অননুমোদিত অ্যাক্সেস: এই অপারেশনটি কেবল Super Admin-এর জন্য সংরক্ষিত।");
   }
   return instId;

@@ -20,7 +20,6 @@ import {
 import { db } from "../firebase-init.js";
 import { writeAuditLog } from "../audit-service.js";
 import { toPaisa, fromPaisa, formatBdt } from "../accountant/accountant.service.js";
-import { decideLeaveAsApprover } from "../leave-workflow.service.js";
 
 export { toPaisa, fromPaisa, formatBdt };
 
@@ -503,8 +502,34 @@ export async function listLeavesForMushref(session) {
   return sortDesc(await fetchByInst("leave_requests", instId), "startDate");
 }
 
-export async function reviewLeaveForwardToAdmin(session, leaveId, remarks, decision = "approve") {
-  return decideLeaveAsApprover(session, leaveId, decision === "forward" ? "approve" : decision, remarks);
+export async function reviewLeaveForwardToAdmin(session, leaveId, remarks, decision = "forward") {
+  const instId = instIdOf(session);
+  const ref = doc(db, "leave_requests", leaveId);
+  const snap = await getDoc(ref);
+  if (!snap.exists() || snap.data().institutionId !== instId) throw new Error("ছুটির আবেদন পাওয়া যায়নি।");
+  const cur = snap.data();
+  if (cur.status !== "pending_mushref") {
+    throw new Error("কেবল pending_mushref অবস্থার আবেদন মুশরেফ যাচাই করতে পারবেন।");
+  }
+
+  const nextStatus = decision === "reject" ? "rejected" : "approved_for_gate";
+  await updateDoc(ref, {
+    status: nextStatus,
+    mushrefRemarks: String(remarks || "").trim(),
+    reviewedByMushref: session.uid,
+    updatedAt: serverTimestamp(),
+    updatedBy: session.uid,
+  });
+
+  await writeAuditLog({
+    institutionId: instId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: nextStatus === "rejected" ? "leave_rejected_by_mushref" : "leave_forwarded_to_admin",
+    targetCollection: "leave_requests",
+    targetId: leaveId,
+    details: { nextStatus },
+  });
 }
 
 export async function requestOutsidePermission(session, payload) {

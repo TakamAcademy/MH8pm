@@ -9,6 +9,6 @@
 6. **Gatekeeper Panel (14 মডিউল):** শিক্ষার্থী/অভিভাবক যাচাই, Entry/Exit/Handover/Return, ভিজিটর পাস (NID মাস্কড), স্টাফ লগ, জরুরি ঘটনা ও QR প্রস্তুতি।
 
 ## Developer Mode (Super Admin Only)
-- কেবল `role === 'super_admin'` প্রবেশ করতে পারবেন।
+- কেবল `role === 'developer'` (স্থানান্তরকালীন legacy `super_admin`) প্রবেশ করতে পারবেন।
 - Draft → Preview → Publish → Version History → Rollback চক্র অনুসরণ করুন।
 - কোনো Module Disable বা Rollback করলে পূর্বের Student/Payment/Attendance/Result ডেটা কখনোই ডিলিট হবে না।

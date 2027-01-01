@@ -2,7 +2,7 @@
  * Developer Mode & Visual System Builder Service (Phase 10 — Complete Specification)
  *
  * STRICT ACCESS CONTROL:
- * - Super Admin ONLY (session.role === 'super_admin'). Regular Admin and all other
+ * - Developer ONLY (legacy Super Admin allowed during migration). Regular Admin and all other
  *   roles are strictly blocked in UI, Firestore Security Rules, and Cloud Functions.
  *
  * DATA SAFETY & NO-CODE GUARANTEE:
@@ -30,6 +30,10 @@ import { writeAuditLog } from "../audit-service.js";
 export const SCHEMA_VERSION = 1;
 
 export const ALL_PANELS = Object.freeze([
+  "developer",
+  "president",
+  "secretary",
+  "treasurer",
   "admin",
   "teacher",
   "accountant",
@@ -146,9 +150,9 @@ const RESERVED_KEYS = new Set([
 ]);
 
 export function assertSuperAdmin(session) {
-  if (!session || session.role !== "super_admin") {
+  if (!session || !["developer", "super_admin"].includes(session.role)) {
     throw new Error(
-      "অননুমোদিত অ্যাক্সেস: Developer Mode শুধুমাত্র অনুমোদিত Super Admin ব্যবহার করতে পারবেন।"
+      "অননুমোদিত অ্যাক্সেস: Developer Mode শুধুমাত্র Developer ব্যবহার করতে পারবেন।"
     );
   }
   if (!session.institutionId) {
@@ -757,4 +761,14 @@ export function exportFullBlueprintJson(ws) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+
+// Built-in ERP module -> panel visibility settings (Developer controlled).
+export async function loadSystemModulePanelAssignments(session) {
+  const q = query(collection(db, "module_configs"), where("institutionId", "==", session.institutionId));
+  const snap = await getDocs(q);
+  const map = {};
+  snap.docs.forEach(d => { const x=d.data(); if (x.systemModuleKey && Array.isArray(x.panels)) map[x.systemModuleKey]=x.panels; });
+  return map;
 }

@@ -64,7 +64,7 @@ const TABS = [
 ];
 
 export async function renderOperationsView(container, session) {
-  if (!session || session.role !== "super_admin") {
+  if (!session || !["developer", "super_admin"].includes(session.role)) {
     return renderHelpCenterOnly(container, session);
   }
   container.innerHTML = `<div style="padding:20px;color:#0b6e4f;">Monitoring লোড হচ্ছে...</div>`;

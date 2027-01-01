@@ -23,6 +23,8 @@ import {
   listTeacherMessages,
   sendTeacherMessage,
   requestTeacherProfileChange,
+  saveTeacherSelfAttendance,
+  loadTeacherSelfAttendance,
 } from "./teacher.service.js";
 import { exportRowsToCsv, printReportHtml } from "../admin/admin-crud.service.js";
 import { showToast } from "../admin/admin-ui.js";
@@ -47,6 +49,7 @@ export async function renderTeacherModule(container, key, session) {
     if (key === "profile") return await drawProfile(container, session);
     if (key === "students") return await drawStudents(container, session);
     if (key === "attendance") return await drawAttendance(container, session);
+    if (key === "self_attendance") return await drawSelfAttendance(container, session);
     if (key === "routines") return await drawRoutines(container, session);
     if (key === "lessons") return await drawLessons(container, session, "daily_report");
     if (key === "homework") return await drawLessons(container, session, "homework");
@@ -158,6 +161,31 @@ async function drawStudents(c, s) {
   paint();
 }
 
+async function drawSelfAttendance(c, s) {
+  loading(c, "নিজ হাজিরা");
+  const rows = await loadTeacherSelfAttendance(s);
+  const today = todayIsoDate();
+  const todayRow = rows.find(r => r.date === today);
+  c.innerHTML = `
+    <div class="page-head"><div><h1>নিজ হাজিরা</h1><p>শিক্ষক নিজের আইডি থেকে প্রতিদিন একবার হাজিরা দিতে পারবেন। একই দিনের রেকর্ড পুনরায় দিলে সেটি আপডেট হবে।</p></div></div>
+    <div class="section-card" style="margin-bottom:14px;">
+      <form id="teacherSelfAttendanceForm" class="modal-form-grid">
+        <div class="form-group"><label>তারিখ</label><input type="date" value="${today}" disabled /></div>
+        <div class="form-group"><label>আজকের অবস্থা</label><select name="state"><option value="present" ${todayRow?.state === "present" ? "selected" : ""}>উপস্থিত</option><option value="late" ${todayRow?.state === "late" ? "selected" : ""}>বিলম্ব</option><option value="leave" ${todayRow?.state === "leave" ? "selected" : ""}>ছুটি</option></select></div>
+        <div class="form-group" style="grid-column:1/-1"><label>মন্তব্য (ঐচ্ছিক)</label><input name="note" value="${esc(todayRow?.remarks || "")}" placeholder="প্রয়োজনে মন্তব্য লিখুন" /></div>
+        <div class="modal-form-actions"><button type="submit" class="btn btn-primary btn-sm" style="width:auto;">${todayRow ? "আজকের হাজিরা আপডেট" : "আজকের হাজিরা দিন"}</button></div>
+      </form>
+    </div>
+    <div class="section-card"><h3>নিজ হাজিরার ইতিহাস</h3>
+      ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>তারিখ</th><th>অবস্থা</th><th>মন্তব্য</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${r.state === "present" ? "উপস্থিত" : r.state === "late" ? "বিলম্ব" : r.state === "leave" ? "ছুটি" : esc(r.state)}</td><td>${esc(r.remarks || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">এখনো কোনো হাজিরা দেওয়া হয়নি।</div>`}
+    </div>`;
+  document.getElementById("teacherSelfAttendanceForm").onsubmit = async e => {
+    e.preventDefault();
+    try { await saveTeacherSelfAttendance(s, e.target.state.value, e.target.note.value.trim()); showToast("নিজ হাজিরা সংরক্ষণ হয়েছে।"); await drawSelfAttendance(c,s); }
+    catch(err) { showToast(err.message, "error"); }
+  };
+}
+
 async function drawAttendance(c, s) {
   loading(c, "শিক্ষার্থী উপস্থিতি");
   const classes = await loadAssignedClasses(s);
@@ -236,11 +264,14 @@ async function drawAttendance(c, s) {
 
 async function drawRoutines(c, s) {
   loading(c, "ক্লাস রুটিন");
-  const rows = await loadTeacherRoutines(s);
+  const [allRows, profile] = await Promise.all([loadTeacherRoutines(s), loadTeacherProfile(s)]);
+  const department = String(profile?.department || "").trim();
+  const normalizeDepartment = value => String(value || "").replace(/\s*বিভাগ\s*/g, "").trim();
+  const rows = department ? allRows.filter(r => !r.department || normalizeDepartment(r.department) === normalizeDepartment(department)) : allRows;
   c.innerHTML = `
-    <div class="page-head"><div><h1>আমার ক্লাস রুটিন (Read-only)</h1><p>রুটিন পরিবর্তন কেবল Admin করতে পারবেন।</p></div></div>
+    <div class="page-head"><div><h1>আমার ক্লাস রুটিন (Read-only)</h1><p>${department ? `বিভাগ: ${esc(department)} • ` : ""}রুটিন পরিবর্তন কেবল Admin করতে পারবেন। কিতাব ও মক্তব বিভাগের রুটিন পৃথক।</p></div></div>
     <div class="section-card">
-      ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>বার</th><th>পিরিয়ড</th><th>সময়</th><th>শ্রেণি</th><th>বিষয়</th><th>কক্ষ</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.dayOfWeek)}</td><td>${toBnNumber(r.periodNo)}</td><td>${esc(r.startTime)} - ${esc(r.endTime)}</td><td>${esc(r.classId)}</td><td>${esc(r.subjectId)}</td><td>${esc(r.roomNo)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো রুটিন পাওয়া যায়নি।</div>`}
+      ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>বিভাগ</th><th>বার</th><th>পিরিয়ড</th><th>সময়</th><th>শ্রেণি</th><th>বিষয়</th><th>কক্ষ</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.department || department || "—")}</td><td>${esc(r.dayOfWeek)}</td><td>${toBnNumber(r.periodNo)}</td><td>${esc(r.startTime)} - ${esc(r.endTime)}</td><td>${esc(r.classId)}</td><td>${esc(r.subjectId)}</td><td>${esc(r.roomNo)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">এই বিভাগের জন্য কোনো রুটিন পাওয়া যায়নি।</div>`}
     </div>
   `;
 }

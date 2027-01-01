@@ -60,15 +60,6 @@ function maskIdNumber(raw) {
   return "*".repeat(Math.max(0, s.length - 4)) + s.slice(-4);
 }
 
-
-async function completeLeaveActionNotifications(institutionId, leaveId, uid) {
-  if (!leaveId) return;
-  const rows = await fetchByInst("notifications", institutionId, [where("leaveId", "==", leaveId)]);
-  await Promise.all(rows.filter((n) => n.actionRequired === true && n.actionCompleted !== true).map((n) =>
-    updateDoc(doc(db, "notifications", n.id), { actionCompleted: true, actionCompletedAt: serverTimestamp(), actionCompletedBy: uid, updatedAt: serverTimestamp(), updatedBy: uid })
-  ));
-}
-
 function generatePassNumber() {
   const d = todayStr().replace(/-/g, "");
   const r = Math.floor(1000 + Math.random() * 9000);
@@ -315,25 +306,8 @@ export async function recordStudentExitWithHandover(session, payload) {
     updatedBy: session.uid,
   });
 
-  const nextTrail = [
-    ...(Array.isArray(leave.workflowTrail) ? leave.workflowTrail : []),
-    {
-      step: "exited_gate_pass",
-      by: session.uid,
-      role: "gatekeeper",
-      at: exitIso,
-      remarks: `${guardianName} (${relationship || "অভিভাবক"})-এর নিকট হস্তান্তর ও গেট পাস সম্পন্ন।`,
-    },
-  ];
-
   await updateDoc(leaveRef, {
     status: "exited",
-    gateReleased: true,
-    gateReleasedBy: session.uid,
-    gateReleasedByName: session.displayName || "Gatekeeper",
-    gateReleasedAt: exitIso,
-    gateStatusLabel: "গেট পাস — বের হয়েছে",
-    workflowTrail: nextTrail,
     lastGateLogId: exitRef.id,
     lastHandoverId: handoverRef.id,
     updatedAt: serverTimestamp(),
@@ -343,9 +317,9 @@ export async function recordStudentExitWithHandover(session, payload) {
   await notifyRoles(
     instId,
     session.uid,
-    ["mushref", "admin", "teacher", "guardian"],
-    "গেট পাস: শিক্ষার্থী গেট দিয়ে বের হয়েছে",
-    `${leave.studentName || leave.studentId} — ${guardianName} (${relationship || "অভিভাবক"})-এর নিকট হস্তান্তর করে গেট পাস দেওয়া হয়েছে।`,
+    ["mushref", "admin"],
+    "শিক্ষার্থী Exit নিশ্চিত হয়েছে",
+    `${leave.studentName || leave.studentId} — ${guardianName} (${relationship || "অভিভাবক"})-এর নিকট হস্তান্তর।`,
     leave.studentId
   );
 
@@ -424,7 +398,6 @@ export async function recordStudentReturn(session, { gateLogId, lateReason, rema
       updatedAt: serverTimestamp(),
       updatedBy: session.uid,
     });
-    await completeLeaveActionNotifications(instId, g.leaveId, session.uid);
   }
 
   await notifyRoles(
@@ -682,53 +655,4 @@ export async function loadGatekeeperDashboard(session) {
     openIncidents: incidents.filter((i) => i.status === "open").length,
     recentLogs: mon.logs.slice(0, 10),
   };
-}
-
-
-/**
- * Explicitly mark an approved leave as NOT released at the gate (held/denied).
- * Ensures "approved" does NOT imply automatic gate exit.
- */
-export async function holdStudentExit(session, { leaveId, reason }) {
-  const instId = instIdOf(session);
-  if (!leaveId) throw new Error("ছুটির আবেদনের আইডি প্রয়োজন।");
-  const holdReason = String(reason || "গেটকিপার কর্তৃক যাচাই স্থগিত রাখা হয়েছে।").trim();
-  const leaveRef = doc(db, "leave_requests", leaveId);
-  const leaveSnap = await getDoc(leaveRef);
-  if (!leaveSnap.exists() || leaveSnap.data().institutionId !== instId) {
-    throw new Error("ছুটির আবেদন পাওয়া যায়নি।");
-  }
-  const leave = leaveSnap.data();
-  const holdIso = new Date().toISOString();
-  const nextTrail = [
-    ...(Array.isArray(leave.workflowTrail) ? leave.workflowTrail : []),
-    { step: "gate_held", by: session.uid, role: "gatekeeper", at: holdIso, remarks: holdReason },
-  ];
-  await updateDoc(leaveRef, {
-    status: "gate_held",
-    gateReleased: false,
-    gateHoldReason: holdReason,
-    gateStatusLabel: "গেটকিপার ছাড়েননি / স্থগিত",
-    workflowTrail: nextTrail,
-    updatedAt: serverTimestamp(),
-    updatedBy: session.uid,
-  });
-  await notifyRoles(
-    instId,
-    session.uid,
-    ["mushref", "admin", "teacher", "guardian"],
-    "গেট আপডেট: শিক্ষার্থীকে এখনো ছাড়া হয়নি",
-    `${leave.studentName || leave.studentId} — ${holdReason}`,
-    leave.studentId
-  );
-  await writeAuditLog({
-    institutionId: instId,
-    actorUid: session.uid,
-    actorRole: session.role,
-    action: "student_exit_held_by_gatekeeper",
-    targetCollection: "leave_requests",
-    targetId: leaveId,
-    details: { studentId: leave.studentId, reason: holdReason },
-  });
-  return { status: "gate_held" };
 }

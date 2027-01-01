@@ -31,13 +31,13 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isActiveStatus() && hasClaimRole(['super_admin']);
+      return isActiveStatus() && hasClaimRole(['developer', 'super_admin']);
     }
 
     function isAdmin(instId) {
       return isSuperAdmin() || (
         isActiveStatus()
-        && hasClaimRole(['admin'])
+        && hasClaimRole(['developer', 'super_admin', 'admin'])
         && sameInstitution(instId)
       );
     }
@@ -96,7 +96,7 @@ service cloud.firestore {
     // 3. Users (Strict Self-Registration & Admin-Only Role Changes)
     // =========================================================================
     match /users/{uid} {
-      allow read: if isOwnUser(uid) || isAdmin(resource.data.institutionId);
+      allow read: if isOwnUser(uid) || isAdmin(resource.data.institutionId) || isRoleInInst(['president', 'secretary', 'treasurer'], resource.data.institutionId);
 
       // Self-registration: MUST stay pending, role cannot be admin/super_admin
       allow create: if isOwnUser(uid)
@@ -139,7 +139,7 @@ service cloud.firestore {
       allow read: if isAdmin(resource.data.institutionId)
         || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
         || isLinkedGuardianOf(studentId, resource.data.institutionId)
-        || isRoleInInst(['accountant', 'mushrif'], resource.data.institutionId)
+        || isRoleInInst(['accountant', 'mushref'], resource.data.institutionId)
         || (isRoleInInst(['gatekeeper'], resource.data.institutionId) && notDeleted(resource.data));
       allow create: if isAdmin(request.resource.data.institutionId);
       allow update: if isAdmin(resource.data.institutionId) && keepsInstitution();
@@ -148,7 +148,7 @@ service cloud.firestore {
 
     match /guardians/{guardianId} {
       allow read: if isAdmin(resource.data.institutionId)
-        || isRoleInInst(['teacher', 'mushrif', 'accountant'], resource.data.institutionId)
+        || isRoleInInst(['mushref', 'accountant'], resource.data.institutionId)
         || (isActiveStatus() && sameInstitution(resource.data.institutionId) && resource.data.userUid == request.auth.uid);
       allow create: if isAdmin(request.resource.data.institutionId);
       allow update: if isAdmin(resource.data.institutionId) && keepsInstitution();
@@ -193,10 +193,14 @@ service cloud.firestore {
 
     match /attendance/{attendanceId} {
       allow read: if isAdmin(resource.data.institutionId)
+        || (isRoleInInst(['teacher'], resource.data.institutionId) && resource.data.personType == 'teacher' && resource.data.personId == request.auth.uid)
         || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
-        || isRoleInInst(['mushrif'], resource.data.institutionId)
+        || isRoleInInst(['mushref'], resource.data.institutionId)
         || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
       allow create, update: if isAdmin(request.resource.data.institutionId)
+        || (isActiveStatus() && hasClaimRole(['teacher']) && sameInstitution(request.resource.data.institutionId)
+            && request.resource.data.personType == 'teacher' && request.resource.data.personId == request.auth.uid
+            && request.resource.data.recordedBy == request.auth.uid)
         || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
       allow delete: if false;
     }
@@ -208,7 +212,9 @@ service cloud.firestore {
     }
 
     match /lessons/{lessonId} {
-      allow read: if isActiveStatus() && sameInstitution(resource.data.institutionId);
+      allow read: if isAdmin(resource.data.institutionId)
+        || isAssignedTeacherClass(resource.data.classId, resource.data.institutionId)
+        || isRoleInInst(['guardian', 'mushref'], resource.data.institutionId);
       allow create, update: if isAdmin(request.resource.data.institutionId)
         || isAssignedTeacherClass(request.resource.data.classId, request.resource.data.institutionId);
       allow delete: if false;
@@ -253,41 +259,41 @@ service cloud.firestore {
     // 8. Financial Collections (Strict Accountant + Admin Only)
     // =========================================================================
     match /fee_types/{feeTypeId} {
-      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId)
         || isRoleInInst(['guardian'], resource.data.institutionId);
       allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
       allow delete: if false;
     }
 
     match /invoices/{invoiceId} {
-      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId)
         || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
       allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
       allow delete: if false;
     }
 
     match /payments/{paymentId} {
-      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId)
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId)
         || isLinkedGuardianOf(resource.data.studentId, resource.data.institutionId);
       // Direct client writes blocked — use atomic Cloud Function recordFinancialPayment
       allow write: if false;
     }
 
     match /expenses/{expenseId} {
-      allow read, create, update: if isRoleInInst(['accountant', 'admin'],
-        request.method == 'create' ? request.resource.data.institutionId : resource.data.institutionId);
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId);
+      allow create, update: if false; // Expense payments must use the approved voucher workflow.
       allow delete: if false;
     }
 
     match /salaries/{salaryId} {
-      allow read: if isRoleInInst(['accountant', 'admin'], resource.data.institutionId);
-      allow create, update: if isRoleInInst(['accountant', 'admin'], request.resource.data.institutionId);
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId);
+      allow create, update: if false; // Payroll deductions must use the five-step payroll workflow.
       allow delete: if false;
     }
 
     match /donations/{donationId} {
-      allow read, create, update: if isRoleInInst(['accountant', 'admin'],
-        request.method == 'create' ? request.resource.data.institutionId : resource.data.institutionId);
+      allow read: if isRoleInInst(['accountant', 'admin', 'treasurer'], resource.data.institutionId);
+      allow create, update: if false; // New donations use verified donor receipts.
       allow delete: if false;
     }
 
@@ -535,7 +541,7 @@ service cloud.firestore {
     // =========================================================================
     function isSuperAdminInInst(instId) {
       return isActiveStatus()
-        && request.auth.token.role == 'super_admin'
+        && request.auth.token.role in ['developer', 'super_admin']
         && sameInstitution(instId);
     }
 
@@ -673,6 +679,28 @@ service cloud.firestore {
         && request.resource.data.uid == request.auth.uid;
       allow update, delete: if false;
     }
+
+    // Governance Finance: reads are tenant-scoped; all writes go through callable functions.
+    function canReadGovernanceFinance(instId) {
+      return isActiveStatus() && sameInstitution(instId)
+        && hasClaimRole(['developer','super_admin','admin','accountant','president','secretary','treasurer','teacher','guardian','mushref','gatekeeper']);
+    }
+    match /master_accounts/{docId} { allow read: if isActiveStatus() && sameInstitution(docId); allow write: if false; }
+    function canReadFinanceApprovals(instId) {
+      return isActiveStatus() && sameInstitution(instId)
+        && hasClaimRole(['developer','super_admin','admin','accountant','president','secretary','treasurer']);
+    }
+    match /master_ledger/{docId} { allow read: if canReadFinanceApprovals(resource.data.institutionId); allow write: if false; }
+    match /voucher_workflows/{docId} { allow read: if canReadFinanceApprovals(resource.data.institutionId); allow write: if false; }
+    match /payroll_sheets/{docId} { allow read: if canReadFinanceApprovals(resource.data.institutionId); allow write: if false; }
+    match /funds/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /budgets/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /donor_receipts/{docId} { allow read: if canReadFinanceApprovals(resource.data.institutionId); allow write: if false; }
+    match /waqf_assets/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /committee_meetings/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /resolutions/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /complaints/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
+    match /file_tracking/{docId} { allow read: if canReadGovernanceFinance(resource.data.institutionId); allow write: if false; }
 
     // Default Deny Everything Else
     // =========================================================================

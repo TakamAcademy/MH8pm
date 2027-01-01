@@ -31,7 +31,7 @@ chmod +x DEPLOY_TO_FIREBASE.sh
 
 ## ৩. ছয়টি প্যানেলের Test Account তৈরির নিয়ম
 প্রথমবার **Super Admin Bootstrap** করার পর Admin Panel → **ব্যবহারকারী ও রোল** থেকে আলাদা আলাদা টেস্ট অ্যাকাউন্ট তৈরি করুন (Test ও Production ডেটা আলাদা Firebase Project-এ রাখুন):
-1. `super_admin` / `admin` → Admin Panel (সব মডিউল, Developer Mode, Operations, Automation & ERP Assistant)
+1. `developer` → Developer Panel; `super_admin` (legacy) / `admin` → Admin Panel (সব মডিউল, Developer Mode, Operations, Automation & ERP Assistant)
 2. `teacher` → Teacher Panel (13 মডিউল)
 3. `accountant` → Accountant Panel (13 মডিউল — ফি, আয়-ব্যয়, বেতন, দান)
 4. `guardian` → Guardian Panel (15 মডিউল — কেবল যাচাইকৃত `linkedStudentIds`)

@@ -68,20 +68,170 @@ function sumField(rows, field) {
   return rows.reduce((acc, r) => acc + (Number(r[field]) || 0), 0);
 }
 
+function leaveStatusLabelBn(st) {
+  const s = String(st || "").toLowerCase();
+  if (s === "pending_teacher") return "শিক্ষকের অপেক্ষায়";
+  if (s === "pending_mushref") return "মুশরেফের অপেক্ষায়";
+  if (s === "approved_for_gate" || s === "approved") return "গেট পাস অনুমোদিত";
+  if (s === "exited") return "গেট থেকে বের হয়েছে";
+  if (s === "returned") return "মাদ্রাসায় ফিরেছে";
+  if (s === "rejected") return "প্রত্যাখ্যাত";
+  return s || "চলমান";
+}
+
+function getDateStr(rec) {
+  if (!rec) return "";
+  if (typeof rec.startDate === "string" && rec.startDate) return rec.startDate;
+  if (typeof rec.outDate === "string" && rec.outDate) return rec.outDate;
+  if (typeof rec.date === "string" && rec.date) return rec.date;
+  const ts = rec.createdAt || rec.updatedAt || rec.submittedAt;
+  if (ts && typeof ts.toDate === "function") {
+    const d = ts.toDate();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  return "";
+}
+
 /**
- * Fetch notifications for current user/role. Action badges are computed separately from read state.
+ * Load live workflow badges & long-term leave/gate history (Spark-plan safe, zero composite indexes).
+ */
+export async function loadLiveWorkflowBadges(session) {
+  const instId = session.institutionId;
+  const role = session.role;
+  const today = todayIsoDate();
+  const isGuardian = role === "guardian";
+  const linkedIds = Array.isArray(session.linkedStudentIds) ? session.linkedStudentIds : [];
+
+  const [prayerToday, leaveAll] = await Promise.all([
+    isGuardian
+      ? Promise.resolve([])
+      : safeList("prayer_logs", [where("institutionId", "==", instId), where("date", "==", today), limit(300)]).catch(() => []),
+    isGuardian
+      ? (linkedIds.length
+          ? Promise.all(
+              linkedIds.slice(0, 10).map((sid) =>
+                safeList("leave_requests", [where("institutionId", "==", instId), where("studentId", "==", sid), limit(100)]).catch(() => [])
+              )
+            ).then((arrs) => arrs.flat())
+          : Promise.resolve([]))
+      : safeList("leave_requests", [where("institutionId", "==", instId), limit(500)]).catch(() => []),
+  ]);
+
+  const sortedLeaves = [...leaveAll].sort((a, b) => getDateStr(b).localeCompare(getDateStr(a)));
+  const pendingTeacher = sortedLeaves.filter((l) => l.status === "pending_teacher");
+  const pendingMushref = sortedLeaves.filter((l) => l.status === "pending_mushref");
+  const readyForGate = sortedLeaves.filter((l) => l.status === "approved_for_gate" || l.status === "approved");
+  const completedHistory = sortedLeaves.filter((l) => ["exited", "returned", "rejected", "approved_for_gate", "approved"].includes(l.status));
+
+  return {
+    today,
+    prayerTodayCount: prayerToday.length,
+    prayerToday: prayerToday.slice(0, 15),
+    pendingTeacherCount: pendingTeacher.length,
+    pendingTeacher: pendingTeacher.slice(0, 15),
+    pendingMushrefCount: pendingMushref.length,
+    pendingMushref: pendingMushref.slice(0, 15),
+    readyForGateCount: readyForGate.length,
+    readyForGate: readyForGate.slice(0, 15),
+    totalActiveLeaves: pendingTeacher.length + pendingMushref.length + readyForGate.length,
+    leaveHistory: sortedLeaves.map((l) => ({
+      id: l.id,
+      studentName: l.studentName || l.studentId || "শিক্ষার্থী",
+      studentId: l.studentId || "",
+      status: l.status || "pending_teacher",
+      statusLabel: leaveStatusLabelBn(l.status),
+      reason: l.reason || "",
+      date: getDateStr(l),
+      returnDate: l.returnDate || l.endDate || "",
+      teacherNote: l.teacherNote || "",
+      mushrefNote: l.mushrefNote || "",
+    })),
+    completedCount: completedHistory.length,
+  };
+}
+
+/**
+ * Fetch live unified notifications for top-bar red bell badge across ALL 6 panels.
  */
 export async function fetchNotificationsForSession(session) {
   const instId = session.institutionId;
-  const rows = await safeList("notifications", [
-    where("institutionId", "==", instId),
-    limit(15),
+  const role = session.role;
+  const alerts = [];
+
+  const [dbRows, wf] = await Promise.all([
+    safeList("notifications", [where("institutionId", "==", instId), limit(20)]).catch(() => []),
+    loadLiveWorkflowBadges(session).catch(() => null),
   ]);
-  return rows.filter((n) => {
-    const uids = Array.isArray(n.targetUids) ? n.targetUids : [];
-    const roles = Array.isArray(n.targetRoles) ? n.targetRoles : [];
-    return uids.includes(session.uid) || roles.includes(session.role);
-  });
+
+  if (wf) {
+    // 1. Red badge alerts for today's Guardian Prayer Tracker submissions (Teacher & Admin)
+    if ((role === "teacher" || role === "admin" || role === "super_admin" || role === "developer") && wf.prayerTodayCount > 0) {
+      alerts.push({
+        title: `নামাজ রিপোর্ট: আজ ${toBnNumber(wf.prayerTodayCount)}টি নতুন এন্ট্রি`,
+        body: "অভিভাবকের কাছ থেকে আজকের পারিবারিক নামাজ রিপোর্ট এসেছে। দেখতে ক্লিক করুন।",
+        tone: "red",
+        route: role === "teacher" ? "t_prayer" : "admin_prayer",
+      });
+    }
+
+    // 2. Yellow badge alerts for Leave Request chain (Teacher -> Mushrif -> Gatekeeper -> Admin)
+    if (role === "teacher" && wf.pendingTeacherCount > 0) {
+      alerts.push({
+        title: `ছুটির আবেদন: ${toBnNumber(wf.pendingTeacherCount)}টি আপনার অনুমোদনের অপেক্ষায়`,
+        body: "অনুমোদন দিলে স্বয়ংক্রিয়ভাবে মুশরেফের কাছে যাবে।",
+        tone: "yellow",
+        route: "t_leave",
+      });
+    } else if (role === "mushref" && wf.pendingMushrefCount > 0) {
+      alerts.push({
+        title: `ছুটির আবেদন: ${toBnNumber(wf.pendingMushrefCount)}টি মুশরেফ যাচাইয়ের অপেক্ষায়`,
+        body: "অনুমোদন দিলে স্বয়ংক্রিয়ভাবে গেটকিপারের কাছে গেট পাস যাবে।",
+        tone: "yellow",
+        route: "m_leave",
+      });
+    } else if (role === "gatekeeper" && wf.readyForGateCount > 0) {
+      alerts.push({
+        title: `গেট পাস অনুমোদিত: ${toBnNumber(wf.readyForGateCount)}জন শিক্ষার্থী প্রস্তুত`,
+        body: "যাচাই করে Exit ও Handover রেকর্ড করুন।",
+        tone: "yellow",
+        route: "gk_leaves",
+      });
+    } else if ((role === "admin" || role === "super_admin" || role === "developer") && wf.totalActiveLeaves > 0) {
+      alerts.push({
+        title: `চলমান ছুটির আবেদন: ${toBnNumber(wf.totalActiveLeaves)}টি`,
+        body: `শিক্ষক ${toBnNumber(wf.pendingTeacherCount)} • মুশরেফ ${toBnNumber(wf.pendingMushrefCount)} • গেট পাস ${toBnNumber(wf.readyForGateCount)}`,
+        tone: "yellow",
+        route: "leave_requests",
+      });
+    } else if (role === "guardian" && wf.leaveHistory.length > 0) {
+      const latest = wf.leaveHistory.slice(0, 3);
+      latest.forEach((l) => {
+        alerts.push({
+          title: `ছুটি আপডেট: ${l.studentName} (${l.statusLabel})`,
+          body: `${l.date || ""}${l.reason ? " • " + l.reason : ""}`,
+          tone: l.status === "rejected" ? "red" : (["approved_for_gate", "approved", "returned"].includes(l.status) ? "green" : "yellow"),
+          route: "g_leave",
+        });
+      });
+    }
+  }
+
+  dbRows
+    .filter((n) => {
+      const uids = Array.isArray(n.targetUids) ? n.targetUids : [];
+      const roles = Array.isArray(n.targetRoles) ? n.targetRoles : [];
+      return uids.includes(session.uid) || roles.includes(role) || roles.includes("all");
+    })
+    .forEach((n) => {
+      alerts.push({
+        title: n.title || "বিজ্ঞপ্তি",
+        body: n.body || "",
+        tone: n.tone || "green",
+        route: n.route || "",
+      });
+    });
+
+  return alerts;
 }
 
 /**
@@ -116,6 +266,7 @@ export async function loadAdminDashboard(session) {
     examsList,
     noticesList,
     auditList,
+    usersList,
   ] = await Promise.all([
     safeCount("students", [where("institutionId", "==", instId)]),
     safeCount("teachers", [where("institutionId", "==", instId)]),
@@ -128,7 +279,32 @@ export async function loadAdminDashboard(session) {
     safeList("exams", [where("institutionId", "==", instId), limit(10)]),
     safeList("notices", [where("institutionId", "==", instId), limit(5)]),
     safeList("audit_logs", [where("institutionId", "==", instId), limit(8)]),
+    safeList("users", [where("institutionId", "==", instId), limit(1000)]).catch(() => []),
   ]);
+
+  const roleKeys = ["developer", "super_admin", "president", "secretary", "treasurer", "admin", "teacher", "guardian", "accountant", "mushref", "gatekeeper"];
+  const byRole = {};
+  roleKeys.forEach((rk) => { byRole[rk] = { total: 0, active: 0, pending: 0 }; });
+  let totalAccounts = 0;
+  let activeAccounts = 0;
+  let pendingAccounts = 0;
+  usersList.forEach((u) => {
+    const rk = byRole[u.role] ? u.role : "guardian";
+    const st = String(u.status || "pending").toLowerCase();
+    totalAccounts += 1;
+    byRole[rk].total += 1;
+    if (st === "active") {
+      activeAccounts += 1;
+      byRole[rk].active += 1;
+    } else if (st === "pending") {
+      pendingAccounts += 1;
+      byRole[rk].pending += 1;
+    }
+  });
+  const staffRoles = ["developer", "super_admin", "president", "secretary", "treasurer", "admin", "accountant", "mushref", "gatekeeper"];
+  const staffActive = staffRoles.reduce((acc, rk) => acc + byRole[rk].active, 0);
+  const staffTotal = staffRoles.reduce((acc, rk) => acc + byRole[rk].total, 0);
+  const staffPending = staffRoles.reduce((acc, rk) => acc + byRole[rk].pending, 0);
 
   const todayAtt = allAtt.filter((a) => a.date === today);
   const todayExpenses = allExpenses.filter((e) => e.date === today);
@@ -143,6 +319,10 @@ export async function loadAdminDashboard(session) {
     kpis: [
       { label: "মোট শিক্ষার্থী", value: toBnNumber(totalStudents), sub: "নিবন্ধিত শিক্ষার্থী" },
       { label: "শিক্ষক ও কর্মচারী", value: toBnNumber(totalTeachers + totalEmployees), sub: `শিক্ষক ${toBnNumber(totalTeachers)} • কর্মচারী ${toBnNumber(totalEmployees)}`, gold: true },
+      { label: "গার্ডিয়ান অ্যাকাউন্ট", value: toBnNumber(byRole.guardian.active), sub: `মোট ${toBnNumber(byRole.guardian.total)} • পেন্ডিং ${toBnNumber(byRole.guardian.pending)}` },
+      { label: "টিচার অ্যাকাউন্ট", value: toBnNumber(byRole.teacher.active), sub: `মোট ${toBnNumber(byRole.teacher.total)} • পেন্ডিং ${toBnNumber(byRole.teacher.pending)}`, gold: true },
+      { label: "স্টাফ ও অ্যাডমিন অ্যাকাউন্ট", value: toBnNumber(staffActive), sub: `মোট ${toBnNumber(staffTotal)} • পেন্ডিং ${toBnNumber(staffPending)}` },
+      { label: "অনুমোদনের অপেক্ষায়", value: toBnNumber(pendingAccounts), sub: `সক্রিয় অ্যাকাউন্ট ${toBnNumber(activeAccounts)} / মোট ${toBnNumber(totalAccounts)}`, gold: pendingAccounts > 0 },
       { label: "উপস্থিতি / অনুপস্থিতি", value: `${toBnNumber(presentCount)} / ${toBnNumber(absentCount)}`, sub: `তারিখ: ${today}` },
       { label: "আবাসিক শিক্ষার্থী", value: toBnNumber(residentialCount), sub: "হোস্টেল সংযুক্ত" },
       { label: "আজকের আয়", value: `৳ ${toBnNumber(incomeToday)}`, sub: "সংগৃহীত পেমেন্ট", gold: true },
@@ -150,6 +330,18 @@ export async function loadAdminDashboard(session) {
       { label: "বকেয়া ফি", value: `৳ ${toBnNumber(totalDue)}`, sub: `${toBnNumber(openInvoices.length)}টি ইনভয়েস` },
       { label: "চলমান পরীক্ষা", value: toBnNumber(examsList.length), sub: "সক্রিয় পরীক্ষা" },
     ],
+    accountSummary: {
+      totalAccounts,
+      activeAccounts,
+      pendingAccounts,
+      totalStudents,
+      totalTeachers,
+      totalEmployees,
+      staffActive,
+      staffTotal,
+      staffPending,
+      byRole,
+    },
     notices: noticesList,
     audits: auditList,
     exams: examsList,
@@ -176,10 +368,12 @@ export async function loadTeacherDashboard(session) {
     safeList("notices", [where("institutionId", "==", instId), limit(5)]),
   ]);
 
-  const attendance = allAtt.filter((a) => a.date === today);
+  const assignedIds = Array.isArray(session.assignedClassIds) ? session.assignedClassIds.filter(Boolean) : [];
+  const isPriv = ["developer", "super_admin", "admin"].includes(session.role);
+  const inClassScope = (item) => isPriv || (assignedIds.length > 0 && assignedIds.includes(item.classId));
+  const attendance = allAtt.filter((a) => a.date === today && (inClassScope(a) || (a.personType === "teacher" && a.personId === session.uid)));
   const present = attendance.filter((a) => a.state === "present").length;
-  const assignedIds = session.assignedClassIds || [];
-  const myClasses = assignedIds.length ? classes.filter((c) => assignedIds.includes(c.id)) : classes;
+  const myClasses = isPriv ? classes : (assignedIds.length ? classes.filter((c) => assignedIds.includes(c.id)) : []);
 
   return setCached(key, {
     kpis: [

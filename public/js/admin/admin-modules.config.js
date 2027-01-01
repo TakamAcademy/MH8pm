@@ -157,6 +157,7 @@ export const ADMIN_MODULE_DEFS = Object.freeze({
     linkedPanels: ["teacher", "guardian", "admin"],
     conflictCheck: "routine",
     fields: [
+      { name: "department", label: "বিভাগ", type: "select", options: ["কিতাব", "মক্তব", "নাজেরা", "হিফজ", "ইবতেদায়ী", "দাখিল"], required: true },
       { name: "classId", label: "শ্রেণি ID", type: "text", required: true },
       { name: "dayOfWeek", label: "বার", type: "select", options: ["শনিবার", "রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার"], required: true },
       { name: "periodNo", label: "পিরিয়ড নম্বর", type: "number", required: true },
@@ -167,7 +168,7 @@ export const ADMIN_MODULE_DEFS = Object.freeze({
       { name: "roomNo", label: "কক্ষ নম্বর", type: "text", required: true },
       { name: "status", label: "অবস্থা", type: "select", options: ["active:সক্রিয়", "archived:আর্কাইভড"] },
     ],
-    columns: ["classId", "dayOfWeek", "periodNo", "startTime", "subjectId", "teacherId", "roomNo"],
+    columns: ["department", "classId", "dayOfWeek", "periodNo", "startTime", "endTime", "subjectId", "teacherId", "roomNo", "isDemoRoutine"],
   },
 
   lessons: {
@@ -287,7 +288,7 @@ export const ADMIN_MODULE_DEFS = Object.freeze({
 
   leave_requests: {
     key: "leave_requests",
-    title: "ছুটি ব্যবস্থাপনা (মুশরেফ/অ্যাডমিন অনুমোদন ও গেটকিপার যাচাই)",
+    title: "ছুটি ব্যবস্থাপনা (Mushrif ও Gatekeeper সংযুক্ত)",
     collection: "leave_requests",
     linkedPanels: ["teacher", "guardian", "mushref", "gatekeeper"],
     approveWorkflow: "leave_approval",
@@ -296,11 +297,12 @@ export const ADMIN_MODULE_DEFS = Object.freeze({
       { name: "studentId", label: "শিক্ষার্থী/ব্যক্তি ID", type: "text", required: true },
       { name: "studentName", label: "নাম", type: "text", required: true },
       { name: "classId", label: "শ্রেণি ID", type: "text" },
-      { name: "startDate", label: "ছুটি শুরুর তারিখ", type: "date" },
-      { name: "endDate", label: "ফেরার তারিখ", type: "date" },
+      { name: "outDate", label: "শুরুর তারিখ", type: "date", required: true },
+      { name: "returnDate", label: "ফেরার তারিখ", type: "date", required: true },
       { name: "reason", label: "কারণ", type: "textarea", required: true },
+      { name: "status", label: "অবস্থা", type: "select", options: ["pending_teacher:শিক্ষক অপেক্ষমাণ", "pending_mushref:মুশরেফ/অ্যাডমিন অপেক্ষমাণ", "approved_for_gate:গেট পাসে অনুমোদিত", "exited:বাইরে", "returned:ফিরেছেন", "rejected:প্রত্যাখ্যাত"] },
     ],
-    columns: ["studentName", "classId", "startDate", "endDate", "reason", "status"],
+    columns: ["applicantType", "studentName", "classId", "outDate", "returnDate", "status"],
   },
 
   notices: {
@@ -336,6 +338,16 @@ export const ADMIN_MODULE_DEFS = Object.freeze({
     columns: ["name", "phone", "relation", "studentIds", "verified", "status"],
   },
 
+  governance_finance: {
+    key: "governance_finance",
+    title: "আর্থিক ও কমিটি ব্যবস্থাপনা (Financial Governance)",
+    collection: "master_accounts / voucher_workflows / payroll_sheets",
+    linkedPanels: ["developer", "president", "secretary", "treasurer", "admin", "teacher", "accountant", "guardian", "mushref", "gatekeeper"],
+    fields: [
+      { name: "workflow", label: "ভাউচার, বেতন, ফান্ড ও কমিটি ওয়ার্কফ্লো", type: "text" },
+    ],
+    columns: ["workflow"],
+  },
   complaints: {
     key: "complaints",
     title: "অভিযোগ ব্যবস্থাপনা (Complaints)",

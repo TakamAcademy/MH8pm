@@ -21,9 +21,6 @@ import {
   listResidentialAndMeals,
   collectStudentFeeAtomic,
   createInvoice,
-  recordExpense,
-  recordDonation,
-  recordSalaryPayment,
   saveBankTransaction,
   saveBudgetEntry,
   submitTransactionCorrection,
@@ -187,92 +184,35 @@ async function drawSalaries(c, s) {
   loading(c, "বেতন ব্যবস্থাপনা");
   const rows = await listSalaries(s);
   c.innerHTML = `
-    <div class="page-head"><div><h1>Teacher & Employee Salary Management</h1></div></div>
+    <div class="page-head"><div><h1>বেতন আর্কাইভ</h1><p>নতুন বেতন শিট অনুমোদন-চক্র ছাড়া সরাসরি পরিশোধ করা যাবে না।</p></div></div>
     <div class="section-card" style="margin-bottom:14px;">
-      <form id="salForm" class="modal-form-grid">
-        <div class="form-group"><label>Staff ID</label><input name="staffId" required /></div>
-        <div class="form-group"><label>নাম</label><input name="staffName" required /></div>
-        <div class="form-group"><label>ধরন</label><select name="staffType"><option value="teacher">Teacher</option><option value="employee">Employee</option></select></div>
-        <div class="form-group"><label>মাস (YYYY-MM)</label><input name="yearMonth" value="${todayIsoDate().slice(0, 7)}" required /></div>
-        <div class="form-group"><label>Basic Salary</label><input name="baseSalary" type="number" step="0.01" required /></div>
-        <div class="form-group"><label>Allowance</label><input name="allowance" type="number" step="0.01" value="0" /></div>
-        <div class="form-group"><label>Bonus</label><input name="bonus" type="number" step="0.01" value="0" /></div>
-        <div class="form-group"><label>Advance / Deduction</label><input name="deduction" type="number" step="0.01" value="0" /></div>
-        <div class="modal-form-actions"><button type="submit" class="btn btn-primary btn-sm" style="width:auto;">বেতন পরিশোধ ও ভাউচার</button></div>
-      </form>
+      <div class="state-box">নতুন বেতন খসড়া, ৫ ধাপের অনুমোদন এবং মূল অ্যাকাউন্ট থেকে পরিশোধের জন্য <strong>আর্থিক ও কমিটি ব্যবস্থাপনা → Payroll</strong> মডিউল ব্যবহার করুন।</div>
+      <button type="button" class="btn btn-primary btn-sm" id="openGovernancePayroll" style="margin-top:12px">Payroll অনুমোদন মডিউল খুলুন</button>
     </div>
-    <div class="section-card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>ভাউচার</th><th>নাম</th><th>মাস</th><th>Net Salary</th><th>অবস্থা</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.voucherNo)}</td><td>${esc(r.staffName)}</td><td>${esc(r.yearMonth)}</td><td>${formatBdt(r.netPayable)}</td><td><span class="status-tag">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো বেতন রেকর্ড নেই।</div>`}</div>
+    <div class="section-card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>ভাউচার</th><th>নাম</th><th>মাস</th><th>Net Salary</th><th>অবস্থা</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.voucherNo)}</td><td>${esc(r.staffName)}</td><td>${esc(r.yearMonth)}</td><td>${formatBdt(r.netPayable)}</td><td><span class="status-tag">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো পুরোনো বেতন রেকর্ড নেই।</div>`}</div>
   `;
-  document.getElementById("salForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    try {
-      const res = await recordSalaryPayment(s, { staffId: f.staffId.value.trim(), staffName: f.staffName.value.trim(), staffType: f.staffType.value, yearMonth: f.yearMonth.value.trim(), baseSalary: f.baseSalary.value, allowance: f.allowance.value, bonus: f.bonus.value, deduction: f.deduction.value });
-      showToast(`বেতন পরিশোধিত! ভাউচার: ${res.voucherNo}`);
-      printVoucherHtml("Salary Voucher", res.voucherNo, [["নাম", f.staffName.value], ["মাস", f.yearMonth.value], ["Net Salary", formatBdt(res.netPayable)]]);
-      drawSalaries(c, s);
-    } catch (err) { showToast(err.message, "error"); }
-  };
+  const btn=document.getElementById("openGovernancePayroll");
+  if(btn) btn.onclick=()=>{const nav=[...document.querySelectorAll("#sidebarNav .nav-item")].find(x=>x.textContent.includes("আর্থিক ও কমিটি ব্যবস্থাপনা"));if(nav)nav.click();};
 }
 
 async function drawDonations(c, s) {
-  loading(c, "দান ও অনুদান");
+  loading(c, "দাতা রসিদ আর্কাইভ");
   const rows = await listDonations(s);
   c.innerHTML = `
-    <div class="page-head"><div><h1>Income & Donation Management</h1><p>দাতার ব্যক্তিগত তথ্য শুধু অনুমোদিত ব্যবহারকারী দেখতে পারবেন</p></div></div>
-    <div class="section-card" style="margin-bottom:14px;">
-      <form id="donForm" class="modal-form-grid">
-        <div class="form-group"><label>দাতার নাম</label><input name="donorName" required /></div>
-        <div class="form-group"><label>যোগাযোগ (সুরক্ষিত)</label><input name="contact" /></div>
-        <div class="form-group"><label>পরিমাণ (টাকা)</label><input name="amount" type="number" step="0.01" required /></div>
-        <div class="form-group"><label>তারিখ</label><input name="date" type="date" value="${todayIsoDate()}" required /></div>
-        <div class="form-group"><label>Fund Category</label><select name="fundCategory"><option value="zakat">Zakat Fund</option><option value="general">General Fund</option><option value="special">Special Fund</option><option value="other_income">Other Income</option></select></div>
-        <div class="form-group"><label>উদ্দেশ্য</label><input name="purpose" /></div>
-        <div class="modal-form-actions"><button type="submit" class="btn btn-primary btn-sm" style="width:auto;">রসিদসহ সংরক্ষণ</button></div>
-      </form>
-    </div>
-    <div class="section-card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>রসিদ</th><th>দাতা</th><th>ফান্ড</th><th>তারিখ</th><th>পরিমাণ</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.receiptNo)}</td><td>${esc(r.donorName)}</td><td>${esc(r.fundCategory)}</td><td>${esc(r.date)}</td><td>${formatBdt(r.amount)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো অনুদান রেকর্ড নেই।</div>`}</div>
+    <div class="page-head"><div><h1>পুরোনো দান ও অনুদান আর্কাইভ</h1><p>নতুন দাতা রসিদ যাচাই ও Master Account-এ জমার জন্য আর্থিক ও কমিটি ব্যবস্থাপনা ব্যবহার করুন।</p></div></div>
+    <div class="section-card"><div class="state-box">নতুন রসিদ তৈরি ও যাচাইয়ের পর অর্থ স্বয়ংক্রিয়ভাবে কেন্দ্রীয় মূল অ্যাকাউন্টে জমা হবে।</div>
+    ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>রসিদ</th><th>দাতা</th><th>ফান্ড</th><th>তারিখ</th><th>পরিমাণ</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.receiptNo)}</td><td>${esc(r.donorName)}</td><td>${esc(r.fundCategory)}</td><td>${esc(r.date)}</td><td>${formatBdt(r.amount)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো পুরোনো অনুদান রেকর্ড নেই।</div>`}</div>
   `;
-  document.getElementById("donForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    try {
-      const res = await recordDonation(s, { donorName: f.donorName.value.trim(), contact: f.contact.value.trim(), amount: f.amount.value, date: f.date.value, fundCategory: f.fundCategory.value, purpose: f.purpose.value.trim() });
-      showToast(`অনুদান সংরক্ষিত! রসিদ: ${res.receiptNo}`);
-      printVoucherHtml("Donation Receipt", res.receiptNo, [["দাতা", f.donorName.value], ["ফান্ড", f.fundCategory.value], ["টাকা", formatBdt(f.amount.value)]]);
-      drawDonations(c, s);
-    } catch (err) { showToast(err.message, "error"); }
-  };
 }
 
 async function drawExpenses(c, s) {
-  loading(c, "ব্যয় ব্যবস্থাপনা");
+  loading(c, "ব্যয় ও ভাউচার আর্কাইভ");
   const rows = await listExpenses(s);
   c.innerHTML = `
-    <div class="page-head"><div><h1>Expense Management</h1><p>৳ ${toBnNumber(EXPENSE_APPROVAL_THRESHOLD_TAKA)}-এর বেশি ব্যয়ে Admin Approval বাধ্যতামূলক</p></div></div>
-    <div class="section-card" style="margin-bottom:14px;">
-      <form id="expForm" class="modal-form-grid">
-        <div class="form-group"><label>ক্যাটাগরি</label><select name="category"><option>Food Expense</option><option>Residential Expense</option><option>Utility Bill</option><option>Electricity</option><option>Water</option><option>Gas</option><option>Staff Expense</option><option>Education Materials</option><option>Maintenance</option><option>Medical Expense</option><option>Transport</option><option>Other Expense</option></select></div>
-        <div class="form-group"><label>টাকা</label><input name="amount" type="number" step="0.01" required /></div>
-        <div class="form-group"><label>তারিখ</label><input name="date" type="date" value="${todayIsoDate()}" required /></div>
-        <div class="form-group"><label>Payee</label><input name="payee" required /></div>
-        <div class="form-group"><label>বিবরণ</label><input name="description" required /></div>
-        <div class="form-group"><label>Payment Method</label><select name="paymentMethod"><option value="cash">Cash</option><option value="bank">Bank</option><option value="mfs">MFS</option></select></div>
-        <div class="modal-form-actions"><button type="submit" class="btn btn-primary btn-sm" style="width:auto;">ব্যয় ও ভাউচার তৈরি</button></div>
-      </form>
-    </div>
-    <div class="section-card">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>ভাউচার</th><th>ক্যাটাগরি</th><th>Payee</th><th>তারিখ</th><th>টাকা</th><th>স্ট্যাটাস</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.voucherNo)}</td><td>${esc(r.category)}</td><td>${esc(r.payee)}</td><td>${esc(r.date)}</td><td>${formatBdt(r.amount)}</td><td><span class="status-tag ${r.status === "pending_approval" ? "warn" : ""}">${esc(r.status)}</span></td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো ব্যয় রেকর্ড নেই।</div>`}</div>
+    <div class="page-head"><div><h1>পুরোনো ব্যয় আর্কাইভ</h1><p>নতুন ব্যয়ের অর্থ কর্তন করতে ৫ ধাপের ভাউচার অনুমোদন ব্যবহার করুন।</p></div></div>
+    <div class="section-card"><div class="state-box">মূল অ্যাকাউন্ট থেকে সরাসরি ব্যয় এন্ট্রি বন্ধ। ভাউচার সভাপতি অনুমোদনের পর হিসাবরক্ষক পরিশোধ করলে Master Account থেকে কর্তন হবে।</div>
+    ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>ভাউচার</th><th>ক্যাটাগরি</th><th>প্রাপক</th><th>তারিখ</th><th>টাকা</th><th>অবস্থা</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.voucherNo)}</td><td>${esc(r.category)}</td><td>${esc(r.payee)}</td><td>${esc(r.date)}</td><td>${formatBdt(r.amount)}</td><td>${esc(r.status)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="state-box">কোনো পুরোনো ব্যয় রেকর্ড নেই।</div>`}</div>
   `;
-  document.getElementById("expForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    try {
-      const res = await recordExpense(s, { category: f.category.value, amount: f.amount.value, date: f.date.value, payee: f.payee.value.trim(), description: f.description.value.trim(), paymentMethod: f.paymentMethod.value });
-      showToast(res.needsApproval ? `ভাউচার ${res.voucherNo} Admin অনুমোদনে পাঠানো হয়েছে।` : `ব্যয় সংরক্ষিত! ভাউচার: ${res.voucherNo}`);
-      printVoucherHtml("Expense Voucher", res.voucherNo, [["ক্যাটাগরি", f.category.value], ["Payee", f.payee.value], ["টাকা", formatBdt(f.amount.value)]]);
-      drawExpenses(c, s);
-    } catch (err) { showToast(err.message, "error"); }
-  };
 }
 
 async function drawCashbook(c, s) {

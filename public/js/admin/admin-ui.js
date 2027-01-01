@@ -24,6 +24,9 @@ import {
   printReportHtml,
   printStudentIdCard,
   printMarksheetHtml,
+  createDemoStudentsForAllClasses,
+  createDemoDepartmentRoutines,
+  setup30Teachers26ClassesDemo,
 } from "./admin-crud.service.js";
 import {
   adminCreateUser,
@@ -32,7 +35,6 @@ import {
   requestPasswordReset,
 } from "../auth-service.js";
 import { toBnNumber } from "../dashboard-service.js";
-import { decideLeaveAsApprover } from "../leave-workflow.service.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -108,7 +110,7 @@ export async function renderAdminModuleView(container, modKey, session) {
   let state = {
     rows: [],
     search: "",
-    statusFilter: modKey === "leave_requests" ? "all" : "active",
+    statusFilter: "active",
     showArchived: false,
     page: 1,
     pageSize: 10,
@@ -149,10 +151,13 @@ export async function renderAdminModuleView(container, modKey, session) {
       <div class="page-head">
         <div>
           <h1>${esc(modDef.title)}</h1>
-          <p>সংযুক্ত প্যানেল: ${linkedBadges} • মোট রেকর্ড: <strong>${toBnNumber(filtered.length)}</strong></p>
+          <p>এই মডিউলের সাথে সংযুক্ত প্যানেল: ${linkedBadges} • মোট রেকর্ড: <strong>${toBnNumber(filtered.length)}</strong></p>
         </div>
         <div class="toolbar-actions">
           <button type="button" class="btn btn-primary btn-sm" id="admAddBtn">+ নতুন যোগ করুন</button>
+          ${modKey === "students" ? '<button type="button" class="btn btn-gold btn-sm" id="admDemoStudents">প্রতি ক্লাসে ৫ জন Demo</button>' : ""}
+          ${(modKey === "classes" || modKey === "teachers") ? '<button type="button" class="btn btn-gold btn-sm" id="admSetup30T26C">৩০ শিক্ষক • ২৬ ক্লাস • ৫ Demo</button>' : ""}
+          ${modKey === "routines" ? '<button type="button" class="btn btn-gold btn-sm" id="admDemoKitabRoutine">কিতাব Demo রুটিন</button><button type="button" class="btn btn-outline btn-sm" id="admDemoMaktabRoutine">মক্তব Demo রুটিন</button>' : ""}
           <button type="button" class="btn btn-outline btn-sm" id="admExportCsv">Excel/CSV</button>
           <button type="button" class="btn btn-outline btn-sm" id="admPrintBtn">PDF/Print</button>
         </div>
@@ -164,12 +169,8 @@ export async function renderAdminModuleView(container, modKey, session) {
           <select id="admStatusFilter">
             <option value="all" ${state.statusFilter === "all" ? "selected" : ""}>সকল স্ট্যাটাস</option>
             <option value="active" ${state.statusFilter === "active" ? "selected" : ""}>সক্রিয়</option>
-            <option value="pending_teacher" ${state.statusFilter === "pending_teacher" ? "selected" : ""}>শিক্ষক যাচাই অপেক্ষমাণ</option>
-            <option value="pending_mushref" ${state.statusFilter === "pending_mushref" ? "selected" : ""}>মুশরেফ/অ্যাডমিন অনুমোদন অপেক্ষমাণ</option>
-            <option value="approved_for_gate" ${state.statusFilter === "approved_for_gate" ? "selected" : ""}>গেটকিপারের যাচাই অপেক্ষমাণ</option>
-            <option value="exited" ${state.statusFilter === "exited" ? "selected" : ""}>শিক্ষার্থী বাইরে</option>
-            <option value="completed" ${state.statusFilter === "completed" ? "selected" : ""}>সম্পন্ন</option>
-            <option value="rejected" ${state.statusFilter === "rejected" ? "selected" : ""}>প্রত্যাখ্যাত</option>
+            <option value="pending_mushref" ${state.statusFilter === "pending_mushref" ? "selected" : ""}>অপেক্ষমাণ (ছুটি)</option>
+            <option value="approved_for_gate" ${state.statusFilter === "approved_for_gate" ? "selected" : ""}>অনুমোদিত (গেট পাস)</option>
             <option value="draft" ${state.statusFilter === "draft" ? "selected" : ""}>খসড়া</option>
             <option value="published" ${state.statusFilter === "published" ? "selected" : ""}>প্রকাশিত</option>
             <option value="archived" ${state.statusFilter === "archived" ? "selected" : ""}>আর্কাইভড</option>
@@ -196,7 +197,6 @@ export async function renderAdminModuleView(container, modKey, session) {
                   <tr>
                     ${cols.map((c) => `<td>${esc(formatCell(r[c]))}</td>`).join("")}
                     <td class="action-cell">
-                      ${modKey === "leave_requests" && r.status === "pending_mushref" ? `<button type="button" class="btn btn-primary btn-sm" data-leave-approve="${esc(r.id)}">অনুমোদন</button><button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" data-leave-reject="${esc(r.id)}">প্রত্যাখ্যান</button>` : ""}
                       <button type="button" class="btn btn-outline btn-sm" data-view="${esc(r.id)}">দেখুন</button>
                       <button type="button" class="btn btn-outline btn-sm" data-edit="${esc(r.id)}">এডিট</button>
                       ${modDef.idCard ? `<button type="button" class="btn btn-gold btn-sm" data-idcard="${esc(r.id)}">ID</button>` : ""}
@@ -227,6 +227,20 @@ export async function renderAdminModuleView(container, modKey, session) {
     `;
 
     document.getElementById("admAddBtn").onclick = () => openRecordModal(null);
+    const setup30T26CBtn = document.getElementById("admSetup30T26C");
+    if (setup30T26CBtn) setup30T26CBtn.onclick = async () => {
+      if (!confirm("৩০ জন শিক্ষক, ২৬টি ক্লাস (প্রতিটিতে ১ জন করে শ্রেণি শিক্ষক) এবং প্রতি ক্লাসে ৫ জন করে মোট ১৩০ জন ডেমো শিক্ষার্থী তৈরি/সিঙ্ক করবেন?")) return;
+      try { const r = await setup30Teachers26ClassesDemo(session); showToast(`৩০ শিক্ষক, ২৬ ক্লাস ও ${toBnNumber(r.studentsCreated)} জন নতুন Demo শিক্ষার্থী প্রস্তুত!`); await loadAndDraw(); } catch(err) { showToast(err.message, "error"); }
+    };
+    const demoStudentsBtn = document.getElementById("admDemoStudents");
+    if (demoStudentsBtn) demoStudentsBtn.onclick = async () => {
+      if (!confirm("প্রতিটি শ্রেণিতে ৫ জন করে পরীক্ষামূলক শিক্ষার্থী তৈরি করবেন?")) return;
+      try { const r = await createDemoStudentsForAllClasses(session); showToast(`${toBnNumber(r.created)} জন Demo শিক্ষার্থী যুক্ত হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message, "error"); }
+    };
+    const kitBtn = document.getElementById("admDemoKitabRoutine");
+    if (kitBtn) kitBtn.onclick = async () => { if (!confirm("কিতাব বিভাগের শিক্ষকদের জন্য ৬ দিন × ৬ পিরিয়ডের Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"কিতাব"); showToast(`${toBnNumber(r.created)}টি কিতাব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
+    const makBtn = document.getElementById("admDemoMaktabRoutine");
+    if (makBtn) makBtn.onclick = async () => { if (!confirm("মক্তব বিভাগের জন্য আলাদা Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"মক্তব"); showToast(`${toBnNumber(r.created)}টি মক্তব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
     document.getElementById("admExportCsv").onclick = () => exportRowsToCsv(`${modDef.collection}_export`, filtered, cols);
     document.getElementById("admPrintBtn").onclick = () => printReportHtml(modDef.title, cols, filtered);
     document.getElementById("admSearchInput").oninput = (e) => { state.search = e.target.value; state.page = 1; drawTable(); };
@@ -237,17 +251,6 @@ export async function renderAdminModuleView(container, modKey, session) {
     if (prev) prev.onclick = () => { state.page--; drawTable(); };
     if (next) next.onclick = () => { state.page++; drawTable(); };
 
-    container.querySelectorAll("[data-leave-approve], [data-leave-reject]").forEach((b) => {
-      b.onclick = async () => {
-        const reject = Boolean(b.dataset.leaveReject);
-        if (!confirm(reject ? "এই ছুটির আবেদন প্রত্যাখ্যান করবেন?" : "এই ছুটির আবেদন অনুমোদন করে গেটকিপারের কাছে পাঠাবেন?")) return;
-        try {
-          await decideLeaveAsApprover(session, b.dataset.leaveApprove || b.dataset.leaveReject, reject ? "reject" : "approve", reject ? "অ্যাডমিন কর্তৃক প্রত্যাখ্যাত" : "অ্যাডমিন কর্তৃক অনুমোদিত");
-          showToast(reject ? "আবেদন প্রত্যাখ্যান করা হয়েছে।" : "আবেদন অনুমোদিত; গেটকিপারের কাছে পাঠানো হয়েছে।");
-          await loadAndDraw();
-        } catch (err) { showToast(err.message, "error"); }
-      };
-    });
     container.querySelectorAll("[data-view]").forEach((b) => {
       b.onclick = () => openProfileModal(state.rows.find((x) => x.id === b.dataset.view));
     });
@@ -388,9 +391,15 @@ export async function renderAdminUsersView(container, session) {
   container.innerHTML = `<div class="page-head"><div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা</h1></div></div><div class="section-card"><div class="state-box">⏳ ব্যবহারকারী তালিকা লোড হচ্ছে...</div></div>`;
   try {
     const users = await listModuleRecords("users", session.institutionId, { includeArchived: true });
+    const canAssignPrivilegedRoles = ["developer", "super_admin"].includes(session.role);
+    const roleOptions = [...new Set([
+      ...(canAssignPrivilegedRoles ? ["developer", "president", "secretary", "treasurer"] : []),
+      "guardian", "teacher", "accountant", "mushref", "gatekeeper", "admin",
+      ...users.map((u) => u.role).filter(Boolean),
+    ])];
     container.innerHTML = `
       <div class="page-head">
-        <div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা (৬টি প্যানেল)</h1><p>Admin ছাড়া কেউ নিজের Permission বা Role পরিবর্তন করতে পারবে না।</p></div>
+        <div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা (১০টি প্যানেল)</h1><p>Admin ছাড়া কেউ নিজের Permission বা Role পরিবর্তন করতে পারবে না।</p></div>
         <button type="button" class="btn btn-primary btn-sm" id="usrCreateBtn">+ নতুন User তৈরি (Invite)</button>
       </div>
       <div class="section-card">
@@ -408,7 +417,7 @@ export async function renderAdminUsersView(container, session) {
                   <td>${esc(u.email || "")}</td>
                   <td>
                     <select class="inline-role-sel" data-role-select="${uid}" style="padding:4px 6px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;">
-                      ${["guardian","teacher","accountant","mushref","gatekeeper","admin","super_admin"].map((r) => `<option value="${r}" ${curRole === r ? "selected" : ""}>${r}</option>`).join("")}
+                      ${roleOptions.map((r) => `<option value="${r}" ${curRole === r ? "selected" : ""}>${r}</option>`).join("")}
                     </select>
                   </td>
                   <td><small style="color:var(--text-muted);">${esc(linked || "—")}</small></td>
@@ -444,6 +453,7 @@ export async function renderAdminUsersView(container, session) {
               <option value="mushref">Mushrif</option>
               <option value="gatekeeper">Gatekeeper</option>
               <option value="admin">Admin</option>
+              ${canAssignPrivilegedRoles ? '<option value="president">President (সভাপতি)</option><option value="secretary">Secretary (সাধারণ সম্পাদক)</option><option value="treasurer">Treasurer (কোষাধ্যক্ষ)</option><option value="developer">Developer (সর্বোচ্চ)</option>' : ""}
             </select>
           </div>
           <button type="submit" class="btn btn-primary btn-sm" style="width:auto;">তৈরি ও রিসেট লিংক পাঠান</button>

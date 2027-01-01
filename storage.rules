@@ -11,7 +11,7 @@ service firebase.storage {
     }
 
     function isAdmin(instId) {
-      return sameInstitution(instId) && request.auth.token.role in ['admin', 'super_admin'];
+      return sameInstitution(instId) && request.auth.token.role in ['developer', 'admin', 'super_admin'];
     }
 
     function isValidImage() {

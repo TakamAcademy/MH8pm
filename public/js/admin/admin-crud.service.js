@@ -321,3 +321,254 @@ export function printMarksheetHtml(result, instName = "মাদ্রাসা 
     </div></body></html>`);
   w.document.close();
 }
+
+
+// পরীক্ষামূলক ডেটা: প্রতিটি সক্রিয় শ্রেণিতে সর্বোচ্চ ৫ জন Demo শিক্ষার্থী।
+export async function createDemoStudentsForAllClasses(session) {
+  if (!['developer','super_admin','admin'].includes(session.role)) throw new Error('এই কাজের অনুমতি নেই।');
+  const { db } = initFirebase();
+  const classes = await listModuleRecords('classes', session.institutionId);
+  const names = ['ডেমো শিক্ষার্থী ০১','ডেমো শিক্ষার্থী ০২','ডেমো শিক্ষার্থী ০৩','ডেমো শিক্ষার্থী ০৪','ডেমো শিক্ষার্থী ০৫'];
+  let created = 0;
+  for (const cl of classes) {
+    for (let i=0; i<5; i++) {
+      const id = `demo_${String(session.institutionId).replace(/[^a-zA-Z0-9_-]/g,'_')}_${String(cl.id).replace(/[^a-zA-Z0-9_-]/g,'_')}_${i+1}`;
+      const ref = doc(db, 'students', id);
+      const old = await getDoc(ref);
+      if (old.exists() && old.data().institutionId === session.institutionId) continue;
+      await setDoc(ref, { institutionId: session.institutionId, studentCode: `DEMO-${String(cl.id).slice(0,10)}-${String(i+1).padStart(2,'0')}`, name: names[i], fatherName: 'ডেমো অভিভাবক', motherName: 'ডেমো অভিভাবক', guardianPhone: '00000000000', department: cl.department || 'কিতাব', classId: cl.id, section: cl.section || '', rollNo: 900+i+1, isDemo: true, isResidential: false, admissionDate: new Date().toISOString().slice(0,10), status: 'active', isDeleted: false, createdBy: session.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      created++;
+    }
+  }
+  await logAuditEvent({ institutionId: session.institutionId, actorUid: session.uid, actorRole: session.role, action: 'CREATE_DEMO_STUDENTS', entityCollection: 'students', entityId: 'demo_seed', summary: `Created ${created} demo students across ${classes.length} classes` });
+  clearDashboardCache();
+  return { created, classes: classes.length };
+}
+
+// কিতাব/মক্তব বিভাগের জন্য পৃথক পরীক্ষামূলক রুটিন: ৮ ঘণ্টার উইন্ডো, ৪০ মিনিটের ৬টি পিরিয়ড।
+export async function createDemoDepartmentRoutines(session, department) {
+  if (!['developer','super_admin','admin'].includes(session.role)) throw new Error('এই কাজের অনুমতি নেই।');
+  const { db } = initFirebase();
+  const [teachers, classes, subjects, existing] = await Promise.all([
+    listModuleRecords('teachers', session.institutionId), listModuleRecords('classes', session.institutionId),
+    listModuleRecords('subjects', session.institutionId), listModuleRecords('routines', session.institutionId)
+  ]);
+  const daySlots = [
+    ['08:00','08:40'],['09:00','09:40'],['10:00','10:40'],['11:00','11:40'],['13:00','13:40'],['14:00','14:40']
+  ];
+  const days = ['শনিবার','রবিবার','সোমবার','মঙ্গলবার','বুধবার','বৃহস্পতিবার'];
+  let created = 0;
+  const normalizeDepartment = value => String(value || '').replace(/\s*বিভাগ\s*/g, '').trim();
+  for (const teacher of teachers.filter(t => normalizeDepartment(t.department) === normalizeDepartment(department) && t.status !== 'archived')) {
+    const assigned = Array.isArray(teacher.assignedClassIds) ? teacher.assignedClassIds : [];
+    const ownClasses = classes.filter(c => normalizeDepartment(c.department) === normalizeDepartment(department) && (assigned.length === 0 || assigned.includes(c.id) || assigned.includes(c.name)));
+    if (!ownClasses.length) continue;
+    const ownSubjects = subjects.filter(x => !x.teacherId || x.teacherId === teacher.userUid || x.teacherId === teacher.id);
+    for (const day of days) {
+      for (let i=0; i<6; i++) {
+        const cl = ownClasses[i % ownClasses.length];
+        const subject = ownSubjects.find(x => x.classId === cl.id) || ownSubjects[i % Math.max(1,ownSubjects.length)] || null;
+        const startTime = daySlots[i][0], endTime = daySlots[i][1];
+        const exists = existing.some(r => r.isDemoRoutine && r.institutionId === session.institutionId && r.teacherId === (teacher.userUid || teacher.id) && r.dayOfWeek === day && Number(r.periodNo) === i+1 && r.department === department);
+        if (exists) continue;
+        const ref = doc(collection(db, 'routines'));
+        await setDoc(ref, { institutionId: session.institutionId, department, classId: cl.id, dayOfWeek: day, periodNo: i+1, startTime, endTime, subjectId: subject?.id || subject?.name || 'ডেমো বিষয়', teacherId: teacher.userUid || teacher.id, teacherName: teacher.name || '', roomNo: `ডেমো-${i+1}`, isDemoRoutine: true, status: 'active', isDeleted: false, createdBy: session.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        created++;
+      }
+    }
+  }
+  await logAuditEvent({ institutionId: session.institutionId, actorUid: session.uid, actorRole: session.role, action: 'CREATE_DEMO_ROUTINES', entityCollection: 'routines', entityId: department, summary: `Created ${created} demo routine periods for ${department}` });
+  clearDashboardCache();
+  return { created, teachers: teachers.filter(t => normalizeDepartment(t.department) === normalizeDepartment(department)).length };
+}
+
+
+// ==================== ৩০ শিক্ষক • ২৬ ক্লাস • প্রতিটি ক্লাসে ১ জন শ্রেণি শিক্ষক • প্রতি ক্লাসে ৫ জন ডেমো ছাত্র ====================
+const DEMO_CLASS_CATALOG = [
+  ["কিতাব", "ইবতেদায়ী ১ম"], ["কিতাব", "ইবতেদায়ী ২য়"], ["কিতাব", "ইবতেদায়ী ৩য়"], ["কিতাব", "ইবতেদায়ী ৪র্থ"], ["কিতাব", "ইবতেদায়ী ৫ম"],
+  ["কিতাব", "মিযান"], ["কিতাব", "নাহবেমীর"], ["কিতাব", "হেদায়াতুন্নাহু"], ["কিতাব", "কাফিয়া"], ["কিতাব", "শরহে বেকায়া"],
+  ["কিতাব", "মেশকাত"], ["কিতাব", "দাওরায়ে হাদিস"],
+  ["মক্তব", "মক্তব কায়দা"], ["মক্তব", "মক্তব আমপারা"], ["মক্তব", "মক্তব নাজেরা"], ["মক্তব", "মক্তব মাসনুনাহ"],
+  ["নাজেরা", "নাজেরা ১ম"], ["নাজেরা", "নাজেরা ২য়"], ["নাজেরা", "নাজেরা ৩য়"],
+  ["হিফজ", "হিফজ ১ম গ্রুপ"], ["হিফজ", "হিফজ ২য় গ্রুপ"], ["হিফজ", "হিফজ ৩য় গ্রুপ"],
+  ["দাখিল", "দাখিল ৬ষ্ঠ"], ["দাখিল", "দাখিল ৭ম"], ["দাখিল", "দাখিল ৮ম"], ["দাখিল", "দাখিল ৯ম"],
+];
+
+export async function setup30Teachers26ClassesDemo(session) {
+  if (!['developer', 'super_admin', 'admin'].includes(session.role)) {
+    throw new Error('এই কাজের অনুমতি নেই।');
+  }
+  const { db } = initFirebase();
+  const instId = session.institutionId;
+  const safeInst = String(instId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const today = new Date().toISOString().slice(0, 10);
+  const year = String(new Date().getFullYear());
+
+  let teachersCreated = 0;
+  let classesCreated = 0;
+  let studentsCreated = 0;
+
+  // ১. ৩০ জন শিক্ষক তৈরি (১-২৬: শ্রেণি শিক্ষক, ২৭-৩০: অতিরিক্ত/বিষয়ভিত্তিক শিক্ষক)
+  const teacherIds = [];
+  for (let i = 1; i <= 30; i++) {
+    const pad = String(i).padStart(2, '0');
+    const teacherId = `demo_teacher_${safeInst}_${pad}`;
+    const assignedClassId = i <= 26 ? `demo_class_${safeInst}_${pad}` : null;
+    const dept = i <= 26 ? DEMO_CLASS_CATALOG[i - 1][0] : 'কিতাব';
+    const ref = doc(db, 'teachers', teacherId);
+    const old = await getDoc(ref);
+    await setDoc(ref, {
+      institutionId: instId,
+      teacherCode: `TCH-${pad}`,
+      name: `শিক্ষক ${pad}`,
+      designation: i <= 26 ? 'শ্রেণি শিক্ষক' : 'বিষয়ভিত্তিক শিক্ষক',
+      qualification: 'দাওরায়ে হাদিস / ফাজিল',
+      experience: `${(i % 8) + 2} বছর`,
+      phone: `017000000${pad}`,
+      department: dept,
+      assignedClassIds: assignedClassId ? [assignedClassId] : [],
+      assignedSubjectIds: [],
+      baseSalary: i <= 26 ? 12000 : 10000,
+      joinDate: today,
+      isDemo: true,
+      status: 'active',
+      isDeleted: false,
+      updatedBy: session.uid,
+      updatedAt: serverTimestamp(),
+      ...(old.exists() ? {} : { createdBy: session.uid, createdAt: serverTimestamp() }),
+    }, { merge: true });
+    if (!old.exists()) teachersCreated++;
+    teacherIds.push(teacherId);
+  }
+
+  // ২. ২৬টি ক্লাস তৈরি (প্রতিটিতে ঠিক ১ জন করে শ্রেণি শিক্ষক)
+  const studentNames = ['ডেমো শিক্ষার্থী ০১', 'ডেমো শিক্ষার্থী ০২', 'ডেমো শিক্ষার্থী ০৩', 'ডেমো শিক্ষার্থী ০৪', 'ডেমো শিক্ষার্থী ০৫'];
+  for (let i = 1; i <= 26; i++) {
+    const pad = String(i).padStart(2, '0');
+    const [department, className] = DEMO_CLASS_CATALOG[i - 1];
+    const classId = `demo_class_${safeInst}_${pad}`;
+    const classTeacherId = teacherIds[i - 1];
+    const cRef = doc(db, 'classes', classId);
+    const cOld = await getDoc(cRef);
+    await setDoc(cRef, {
+      institutionId: instId,
+      academicYear: year,
+      department,
+      name: className,
+      section: 'ক',
+      classTeacherId,
+      sortOrder: i,
+      isDemo: true,
+      status: 'active',
+      isDeleted: false,
+      updatedBy: session.uid,
+      updatedAt: serverTimestamp(),
+      ...(cOld.exists() ? {} : { createdBy: session.uid, createdAt: serverTimestamp() }),
+    }, { merge: true });
+    if (!cOld.exists()) classesCreated++;
+
+    // ৩. প্রতি ক্লাসে ৫ জন ডেমো ছাত্র তৈরি (মোট ২৬ × ৫ = ১৩০ জন)
+    for (let s = 1; s <= 5; s++) {
+      const sPad = String(s).padStart(2, '0');
+      const studentId = `demo_student_${safeInst}_${pad}_${sPad}`;
+      const sRef = doc(db, 'students', studentId);
+      const sOld = await getDoc(sRef);
+      if (sOld.exists() && sOld.data().institutionId === instId) continue;
+      await setDoc(sRef, {
+        institutionId: instId,
+        studentCode: `STD-${pad}-${sPad}`,
+        name: `${className} — ${studentNames[s - 1]}`,
+        fatherName: 'ডেমো অভিভাবক',
+        motherName: 'ডেমো অভিভাবক',
+        guardianPhone: `01800${pad}00${sPad}`,
+        department,
+        classId,
+        section: 'ক',
+        rollNo: s,
+        isDemo: true,
+        isResidential: s <= 2,
+        admissionDate: today,
+        status: 'active',
+        isDeleted: false,
+        createdBy: session.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      studentsCreated++;
+    }
+  }
+
+  await logAuditEvent({
+    institutionId: instId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: 'SETUP_30T_26C_DEMO',
+    entityCollection: 'classes',
+    entityId: 'demo_30t_26c',
+    summary: `Synced 30 teachers (${teachersCreated} new), 26 classes (${classesCreated} new), 1:1 class teacher mapping, and ${studentsCreated} new demo students`,
+  });
+  clearDashboardCache();
+  return { teachersTotal: 30, classesTotal: 26, teachersCreated, classesCreated, studentsCreated };
+}
+
+export async function assignSingleClassTeacher(session, classId, teacherId) {
+  if (!['developer', 'super_admin', 'admin'].includes(session.role)) {
+    throw new Error('এই কাজের অনুমতি নেই।');
+  }
+  const { db } = initFirebase();
+  const instId = session.institutionId;
+  const [classes, teachers] = await Promise.all([
+    listModuleRecords('classes', instId),
+    listModuleRecords('teachers', instId),
+  ]);
+  const targetClass = classes.find((c) => c.id === classId);
+  if (!targetClass) throw new Error('শ্রেণি পাওয়া যায়নি।');
+  const targetTeacher = teachers.find((t) => t.id === teacherId || t.userUid === teacherId);
+  if (!targetTeacher) throw new Error('শিক্ষক পাওয়া যায়নি।');
+
+  // অন্য কোনো ক্লাসে এই শিক্ষক ইতিমধ্যে শ্রেণি শিক্ষক থাকলে সেখান থেকে সরানো (১ শিক্ষক ↔ ১ ক্লাস)
+  for (const c of classes) {
+    if (c.id !== classId && (c.classTeacherId === targetTeacher.id || (targetTeacher.userUid && c.classTeacherId === targetTeacher.userUid))) {
+      await setDoc(doc(db, 'classes', c.id), { classTeacherId: '', updatedBy: session.uid, updatedAt: serverTimestamp() }, { merge: true });
+    }
+  }
+  // অন্য কোনো শিক্ষকের কাছে এই classId থাকলে সেটি সরিয়ে দেওয়া
+  for (const t of teachers) {
+    const arr = Array.isArray(t.assignedClassIds) ? t.assignedClassIds : [];
+    if (t.id !== targetTeacher.id && arr.includes(classId)) {
+      await setDoc(doc(db, 'teachers', t.id), { assignedClassIds: arr.filter((x) => x !== classId), updatedBy: session.uid, updatedAt: serverTimestamp() }, { merge: true });
+    }
+  }
+
+  // নির্বাচিত ক্লাস ও শিক্ষকের মধ্যে ১-টু-১ সংযোগ সেট
+  await setDoc(doc(db, 'classes', classId), {
+    classTeacherId: targetTeacher.userUid || targetTeacher.id,
+    updatedBy: session.uid,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  await setDoc(doc(db, 'teachers', targetTeacher.id), {
+    assignedClassIds: [classId],
+    updatedBy: session.uid,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+
+  // যদি শিক্ষক Firebase User অ্যাকাউন্টের সাথে লিংকড থাকে, users ডকুমেন্টেও সিঙ্ক
+  if (targetTeacher.userUid) {
+    await setDoc(doc(db, 'users', targetTeacher.userUid), {
+      assignedClassIds: [classId],
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+  }
+
+  await logAuditEvent({
+    institutionId: instId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: 'ASSIGN_CLASS_TEACHER',
+    entityCollection: 'classes',
+    entityId: classId,
+    summary: `Assigned single class teacher ${targetTeacher.id} to class ${classId}`,
+  });
+  clearDashboardCache();
+  return { classId, teacherId: targetTeacher.id, teacherUserUid: targetTeacher.userUid || null };
+}

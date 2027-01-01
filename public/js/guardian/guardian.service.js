@@ -316,7 +316,8 @@ export async function prepareOnlinePaymentIntent(session, { studentId, invoiceId
 
 // ============================================================================
 // 8. Leave Application Workflow
-//    Guardian -> Teacher -> Mushrif AND Admin (either one decides) -> Gatekeeper
+//    Residential: Guardian -> Mushrif (pending_mushref) -> Admin -> Gatekeeper
+//    Non-residential: Guardian -> Admin (pending_admin) -> Gatekeeper (if applicable)
 // ============================================================================
 export async function loadChildLeaves(session, studentId) {
   const instId = instIdOf(session);

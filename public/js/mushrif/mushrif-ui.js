@@ -481,8 +481,8 @@ async function viewHealth(container, session) {
 async function viewLeave(container, session) {
   const leaves = await listLeavesForMushref(session);
   container.innerHTML = `
-    <h2 style="color:#0b6e4f;margin-top:0;">ছুটির আবেদন যাচাই ও অনুমোদন</h2>
-    ${notice("শিক্ষক অনুমোদনের পর আবেদনটি মুশরেফ ও অ্যাডমিন—দুই প্যানেলে একসঙ্গে আসে। যেকোনো একজন অনুমোদন বা প্রত্যাখ্যান করলেই আবেদনটির সিদ্ধান্ত চূড়ান্ত হবে।", "info")}
+    <h2 style="color:#0b6e4f;margin-top:0;">ছুটির আবেদন যাচাই (Mushrif → Admin)</h2>
+    ${notice("মুশরেফ আবেদন যাচাই করে মন্তব্যসহ Admin-এর চূড়ান্ত অনুমোদনের জন্য পাঠাতে পারবেন; সরাসরি Final Approve করা যায় না।", "info")}
     <div style="overflow-x:auto;background:#fff;border:1px solid #e1ebe5;border-radius:10px;">
       <table style="width:100%;border-collapse:collapse;font-size:13px;">
         <thead><tr style="background:#e8f5ee;color:#0b6e4f;"><th style="padding:8px;">শিক্ষার্থী</th><th style="padding:8px;">তারিখ</th><th style="padding:8px;">কারণ</th><th style="padding:8px;">অবস্থা</th><th style="padding:8px;">অ্যাকশন</th></tr></thead>
@@ -495,7 +495,7 @@ async function viewLeave(container, session) {
               <td style="padding:8px;">${esc(l.status)}</td>
               <td style="padding:8px;">
                 ${l.status === "pending_mushref" ? `
-                  <button data-fwd="${esc(l.id)}" style="padding:4px 8px;background:#0b6e4f;color:#fff;border:none;border-radius:5px;cursor:pointer;margin-right:4px;">অনুমোদন করে গেটে পাঠান</button>
+                  <button data-fwd="${esc(l.id)}" style="padding:4px 8px;background:#0b6e4f;color:#fff;border:none;border-radius:5px;cursor:pointer;margin-right:4px;">Admin-এ পাঠান</button>
                   <button data-rej="${esc(l.id)}" style="padding:4px 8px;background:#b42318;color:#fff;border:none;border-radius:5px;cursor:pointer;">প্রত্যাখ্যান</button>
                 ` : "-"}
               </td>
@@ -508,8 +508,8 @@ async function viewLeave(container, session) {
   container.querySelectorAll("[data-fwd]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       try {
-        await reviewLeaveForwardToAdmin(session, btn.dataset.fwd, "মুশরেফ কর্তৃক অনুমোদিত", "approve");
-        toast("আবেদন অনুমোদিত হয়েছে এবং গেটকিপারের কাছে পাঠানো হয়েছে।");
+        await reviewLeaveForwardToAdmin(session, btn.dataset.fwd, "মুশরেফ কর্তৃক যাচাইকৃত", "forward");
+        toast("আবেদন Admin অনুমোদনের জন্য পাঠানো হয়েছে।");
         await viewLeave(container, session);
       } catch (err) { toast(err.message, true); }
     });

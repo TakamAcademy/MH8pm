@@ -1,5 +1,5 @@
 /**
- * Role-Based Authentication Service (6 Panels)
+ * Role-Based Authentication Service (10 Panels)
  * Supports:
  *  A. Admin-created accounts (Cloud Functions)
  *  B. Self-registration (always starts as status: 'pending', role: 'guardian')
@@ -24,12 +24,16 @@ import { initFirebase } from "./firebase-init.js";
 import { DEFAULT_INSTITUTION_ID } from "./firebase-config.js";
 
 export const ALLOWED_PANELS = Object.freeze([
-  { key: "admin", labelBn: "অ্যাডমিন প্যানেল", roles: ["super_admin", "admin"] },
-  { key: "teacher", labelBn: "শিক্ষক প্যানেল", roles: ["super_admin", "admin", "teacher"] },
-  { key: "accountant", labelBn: "হিসাবরক্ষক প্যানেল", roles: ["super_admin", "admin", "accountant"] },
-  { key: "guardian", labelBn: "অভিভাবক প্যানেল", roles: ["super_admin", "admin", "guardian"] },
-  { key: "mushref", labelBn: "মুশরেফ প্যানেল", roles: ["super_admin", "admin", "mushref"] },
-  { key: "gatekeeper", labelBn: "গেট পাস প্যানেল", roles: ["super_admin", "admin", "gatekeeper"] },
+  { key: "developer", labelBn: "ডেভেলপার প্যানেল", roles: ["developer", "super_admin"] },
+  { key: "president", labelBn: "সভাপতি প্যানেল", roles: ["developer", "super_admin", "president"] },
+  { key: "secretary", labelBn: "সাধারণ সম্পাদক প্যানেল", roles: ["developer", "super_admin", "secretary"] },
+  { key: "treasurer", labelBn: "কোষাধ্যক্ষ প্যানেল", roles: ["developer", "super_admin", "treasurer"] },
+  { key: "admin", labelBn: "অ্যাডমিন প্যানেল", roles: ["developer", "super_admin", "admin"] },
+  { key: "teacher", labelBn: "শিক্ষক প্যানেল", roles: ["developer", "super_admin", "admin", "teacher"] },
+  { key: "accountant", labelBn: "হিসাবরক্ষক প্যানেল", roles: ["developer", "super_admin", "admin", "accountant"] },
+  { key: "guardian", labelBn: "অভিভাবক প্যানেল", roles: ["developer", "super_admin", "admin", "guardian"] },
+  { key: "mushref", labelBn: "মুশরেফ প্যানেল", roles: ["developer", "super_admin", "admin", "mushref"] },
+  { key: "gatekeeper", labelBn: "গেট পাস প্যানেল", roles: ["developer", "super_admin", "admin", "gatekeeper"] },
 ]);
 
 /**
@@ -195,3 +199,15 @@ export async function callBootstrapSuperAdmin(payload) {
 }
 
 export const sendPasswordReset = requestPasswordReset;
+
+
+/**
+ * Convert the currently signed-in legacy Super Admin account into Developer.
+ * Cloud Function validates the caller's existing token and profile.
+ */
+export async function migrateLegacySuperAdminToDeveloper() {
+  const { functions } = initFirebase();
+  const fn = httpsCallable(functions, "migrateSuperAdminToDeveloper");
+  const res = await fn({});
+  return res.data;
+}

@@ -51,7 +51,7 @@ function renderSvgBarChart(entries, barColor = "#0b6e4f") {
 }
 
 export async function renderIntelligencePanel(container, session) {
-  const isAuthorizedAdmin = ["super_admin", "admin"].includes(session.role);
+  const isAuthorizedAdmin = ["developer", "super_admin", "admin"].includes(session.role);
   if (!isAuthorizedAdmin) {
     container.innerHTML = `
       <div class="card" style="border-left:4px solid #dc2626;padding:18px;">

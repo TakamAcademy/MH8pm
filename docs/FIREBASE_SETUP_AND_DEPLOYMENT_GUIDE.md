@@ -29,7 +29,7 @@ firebase deploy --only hosting
 ```
 
 ## 4. Secure Super Admin Initialization
-1. প্রথম `super_admin` কেবল `bootstrapSuperAdmin` Cloud Function (trusted Admin SDK) দিয়ে তৈরি করুন।
+1. প্রথম `developer` কেবল `bootstrapSuperAdmin` Cloud Function (trusted Admin SDK) দিয়ে তৈরি করুন।
 2. প্রথম Super Admin তৈরি হওয়ার পর Bootstrap setup key/endpoint নিষ্ক্রিয় করুন।
 3. কোনো default password বা hardcoded credential ব্যবহার করবেন না।
 

@@ -15,11 +15,17 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isActive() && userDoc().role in ['super_admin', 'admin'];
+      return isActive() && userDoc().role in ['developer', 'super_admin', 'admin'];
     }
 
     function isStaff() {
-      return isActive() && userDoc().role in ['super_admin', 'admin', 'teacher', 'accountant', 'mushref', 'gatekeeper'];
+      return isActive() && userDoc().role in ['developer', 'super_admin', 'admin', 'teacher', 'accountant', 'mushref', 'gatekeeper'];
+    }
+
+    function canManageUserRole() {
+      return isAdmin()
+        && (userDoc().role == 'developer' || userDoc().role == 'super_admin'
+          || !(request.resource.data.role in ['developer', 'super_admin', 'president', 'secretary', 'treasurer']));
     }
 
     function isGuardianOf(studentId) {
@@ -36,7 +42,7 @@ service cloud.firestore {
         && request.auth.uid == uid
         && request.resource.data.role == 'guardian'
         && request.resource.data.status == 'pending';
-      allow update: if isAdmin()
+      allow update: if canManageUserRole()
         || (request.auth.uid == uid
           && request.resource.data.role == resource.data.role
           && request.resource.data.status == resource.data.status
@@ -54,9 +60,10 @@ service cloud.firestore {
     // Student-scoped records: Guardian ONLY sees their own linked child's records!
     match /{colName}/{docId} {
       allow read: if isStaff()
+        || (userDoc().role == 'treasurer' && colName in ['fee_types', 'invoices', 'payments', 'expenses', 'salaries', 'donations'])
         || (colName in ['attendance', 'lessons', 'academic_records', 'results', 'invoices', 'payments', 'leave_requests', 'gate_logs', 'residential', 'prayer_logs']
             && isGuardianOf(resource.data.studentId))
-        || (colName in ['notices', 'exams', 'routines', 'classes'] && isActive());
+        || (colName in ['notices', 'exams', 'routines', 'classes', 'notifications'] && isActive());
       allow create: if isStaff()
         || (colName in ['leave_requests', 'prayer_logs']
             && isGuardianOf(request.resource.data.studentId));

@@ -6,7 +6,7 @@
  * - NEVER caches Firebase Auth, Firestore, Cloud Functions, Storage, financial records,
  *   health records, passwords, or personal user data.
  */
-const CACHE_VERSION = "madrasa-erp-shell-v1.4.0";
+const CACHE_VERSION = "madrasa-erp-shell-v1.5.0";
 const APP_SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -28,6 +28,7 @@ const NEVER_CACHE_HOSTS = [
 ];
 
 self.addEventListener("install", (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_VERSION).then((cache) => cache.addAll(APP_SHELL_ASSETS))
   );
@@ -68,13 +69,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static same-origin assets: Cache-first with network fallback
+  // Static same-origin assets: Network-first for JS/CSS so updates appear immediately
+  const isCode = /\.(css|js|json)$/i.test(url.pathname);
+  if (isCode) {
+    event.respondWith(
+      fetch(req).then((resp) => {
+        if (resp && resp.status === 200 && resp.type === "basic") {
+          const clone = resp.clone();
+          caches.open(CACHE_VERSION).then((cache) => cache.put(req, clone));
+        }
+        return resp;
+      }).catch(() => caches.match(req).then((cached) => cached || caches.match("./offline.html")))
+    );
+    return;
+  }
+
+  // Other static assets (icons/images): Cache-first with network fallback
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((resp) => {
         if (resp && resp.status === 200 && resp.type === "basic") {
-          const isStatic = /\.(css|js|svg|png|json|woff2)$/i.test(url.pathname);
+          const isStatic = /\.(svg|png|woff2)$/i.test(url.pathname);
           if (isStatic) {
             const clone = resp.clone();
             caches.open(CACHE_VERSION).then((cache) => cache.put(req, clone));

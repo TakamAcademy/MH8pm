@@ -33,12 +33,11 @@ import {
   loadMushrefDashboard,
   loadGatekeeperDashboard,
   fetchNotificationsForSession,
+  loadLiveWorkflowBadges,
   fetchCollectionPreview,
   clearDashboardCache,
   toBnNumber,
 } from "./dashboard-service.js";
-import { fetchNotifications, fetchLeaveApplicationsForPanel, computeModuleBadges, formatRelativeTimeBn, resolveNotificationPriority, resolveTargetNavItem, isUnreadByUser, markNotificationRead } from "./notifications/notification.service.js";
-import { renderDashboardAlertHost, renderNotificationCenterView } from "./notifications/notifications-ui.js";
 import {
   renderAdminModuleView,
   renderAdminUsersView,
@@ -52,7 +51,10 @@ import { renderAccountantModule } from "./accountant/accountant-ui.js";
 import { renderGuardianModule } from "./guardian/guardian-ui.js";
 import { renderMushrifModule } from "./mushrif/mushrif-ui.js";
 import { renderGatekeeperModule } from "./gatekeeper/gatekeeper-ui.js";
+import { renderPanelConnections } from "./panel-connections-ui.js";
+import { renderGovernanceFinance } from "./governance-finance-ui.js";
 import { renderDeveloperBuilderView } from "./developer/developer-builder-ui.js";
+import { loadSystemModulePanelAssignments } from "./developer/developer-builder.service.js";
 import { renderOperationsView } from "./operations/operations-ui.js";
 import { renderIntelligencePanel } from "./intelligence/intelligence-ui.js";
 import { renderGuardianPrayerView, renderStaffPrayerView } from "./prayer-tracker-ui.js";
@@ -61,10 +63,8 @@ const state = {
   session: null,
   panelKey: null,
   activeItemId: "dashboard",
-  notifications: [],
-  leaves: [],
-  moduleBadges: { byItemId: {}, byParentId: {} },
   expandedMenus: new Set(["people_group", "academic", "finance"]),
+  modulePanelAccess: {},
 };
 
 const el = (id) => document.getElementById(id);
@@ -191,9 +191,25 @@ function renderBreadcrumb() {
   el("breadcrumb").innerHTML = parts.map((p, i) => (i === parts.length - 1 ? p : escapeHtml(p))).join(" / ");
 }
 
+function moduleKeyForNavItem(item) {
+  if (item.governanceFinance) return "governance_finance";
+  if (item.adminModule) return item.adminModule;
+  const map = { students:"students", attendance:"attendance", routines:"routines", lessons:"lessons", homework:"lessons", quran:"academic_records", marks:"marks", performance:"results", leave:"leave_requests", communication:"notices", reports:"reports", fees:"finance_overview", collect:"finance_overview", dues:"finance_overview", salaries:"finance_overview", donations:"finance_overview", expenses:"finance_overview", cashbook:"finance_overview", bank:"finance_overview", residential_exp:"residential", budget:"finance_overview", corrections:"finance_overview", profile:"teachers", dashboard:"" };
+  const token = item.teacherModule || item.accountantModule || item.guardianModule || item.mushrefModule || item.gatekeeperModule;
+  return map[token] || "";
+}
+function isModuleVisibleToPanel(item, panel) {
+  const key = moduleKeyForNavItem(item);
+  if (!key || !Object.prototype.hasOwnProperty.call(state.modulePanelAccess, key)) return true;
+  return state.modulePanelAccess[key].includes(panel);
+}
+
 function renderSidebar() {
   const navEl = el("sidebarNav");
-  const items = PANEL_NAVIGATION[state.panelKey] || [];
+  const items = (PANEL_NAVIGATION[state.panelKey] || []).map(item => {
+    if (!Array.isArray(item.children)) return item;
+    return { ...item, children: item.children.filter(child => isModuleVisibleToPanel(child, state.panelKey)) };
+  }).filter(item => isModuleVisibleToPanel(item, state.panelKey) && (!Array.isArray(item.children) || item.children.length > 0));
   navEl.innerHTML = "";
 
   items.forEach((item) => {
@@ -204,15 +220,9 @@ function renderSidebar() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `nav-item ${isActive ? "active" : ""}`;
-    const bInfo = hasChildren
-      ? state.moduleBadges?.byParentId?.[item.id]
-      : state.moduleBadges?.byItemId?.[item.id];
-    const badgeHtml = bInfo?.total
-      ? `<span class="nav-red-badge" title="${toBnNumber(bInfo.urgent || bInfo.total)}টি নতুন/অ্যাকশন বাকি">${toBnNumber(bInfo.total)}</span>`
-      : "";
     btn.innerHTML = `
       <span class="nav-item-left"><span>${item.icon || "•"}</span><span>${escapeHtml(item.label)}</span></span>
-      <span class="nav-item-right">${badgeHtml}${hasChildren ? `<span>${isExpanded ? "▾" : "▸"}</span>` : ""}</span>
+      ${hasChildren ? `<span>${isExpanded ? "▾" : "▸"}</span>` : ""}
     `;
     btn.onclick = () => {
       if (hasChildren) {
@@ -232,8 +242,7 @@ function renderSidebar() {
         const subBtn = document.createElement("button");
         subBtn.type = "button";
         subBtn.className = `nav-subitem ${state.activeItemId === child.id ? "active" : ""}`;
-        const cbInfo = state.moduleBadges?.byItemId?.[child.id];
-        subBtn.innerHTML = `<span>${escapeHtml(child.label)}</span>${cbInfo?.total ? `<span class="nav-red-badge nav-red-badge--sm">${toBnNumber(cbInfo.total)}</span>` : ""}`;
+        subBtn.textContent = child.label;
         subBtn.onclick = () => navigateTo(child.id);
         subWrap.appendChild(subBtn);
       });
@@ -242,30 +251,115 @@ function renderSidebar() {
   });
 }
 
-function getNotifCallbacks() {
-  return {
-    onOpenCenter: () => navigateTo("notifications"),
-    onNavigate: (targetId) => navigateTo(targetId),
-    onRefresh: () => refreshNotifications(),
-  };
+function renderLiveBadgesStrip(wf, pk) {
+  if (!wf) return "";
+  const badges = [];
+  if (pk === "teacher" || pk === "admin") {
+    const prayerRoute = pk === "teacher" ? "t_prayer" : "admin_prayer";
+    if (wf.prayerTodayCount > 0) {
+      badges.push(`<button type="button" data-wf-route="${prayerRoute}" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #dc2626;background:#fef2f2;color:#b91c1c;font-weight:700;font-size:0.82rem;cursor:pointer;">
+        <span style="width:9px;height:9px;border-radius:50%;background:#dc2626;display:inline-block;"></span>
+        নামাজ রিপোর্ট (আজ ${toBnNumber(wf.prayerTodayCount)}টি নতুন)
+      </button>`);
+    }
+  }
+  if (pk === "teacher" && wf.pendingTeacherCount > 0) {
+    badges.push(`<button type="button" data-wf-route="t_leave" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #d97706;background:#fffbeb;color:#92400e;font-weight:700;font-size:0.82rem;cursor:pointer;">
+      <span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>
+      ছুটির আবেদন (শিক্ষক যাচাই: ${toBnNumber(wf.pendingTeacherCount)}টি)
+    </button>`);
+  }
+  if (pk === "mushref" && wf.pendingMushrefCount > 0) {
+    badges.push(`<button type="button" data-wf-route="m_leave" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #d97706;background:#fffbeb;color:#92400e;font-weight:700;font-size:0.82rem;cursor:pointer;">
+      <span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>
+      ছুটির আবেদন (মুশরেফ যাচাই: ${toBnNumber(wf.pendingMushrefCount)}টি)
+    </button>`);
+  }
+  if (pk === "gatekeeper" && wf.readyForGateCount > 0) {
+    badges.push(`<button type="button" data-wf-route="gk_leaves" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #d97706;background:#fffbeb;color:#92400e;font-weight:700;font-size:0.82rem;cursor:pointer;">
+      <span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>
+      গেট পাস অনুমোদিত (${toBnNumber(wf.readyForGateCount)}জন প্রস্তুত)
+    </button>`);
+  }
+  if (pk === "admin" && wf.totalActiveLeaves > 0) {
+    badges.push(`<button type="button" data-wf-route="leave_requests" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid #d97706;background:#fffbeb;color:#92400e;font-weight:700;font-size:0.82rem;cursor:pointer;">
+      <span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;display:inline-block;"></span>
+      চলমান ছুটির আবেদন (${toBnNumber(wf.totalActiveLeaves)}টি)
+    </button>`);
+  }
+  if (badges.length === 0) return "";
+  return `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;">${badges.join("")}</div>`;
 }
 
-function updateDashboardAlertBanner() {
-  const host = el("dashboardAlertHost");
-  if (!host) return;
-  if (state.activeItemId !== "dashboard" || !state.session) {
-    host.classList.add("hidden");
-    host.innerHTML = "";
-    return;
-  }
-  renderDashboardAlertHost(
-    host,
-    state.session,
-    state.notifications,
-    state.leaves,
-    state.panelKey,
-    getNotifCallbacks()
-  );
+function renderLeaveHistoryCard(wf) {
+  if (!wf || !Array.isArray(wf.leaveHistory)) return "";
+  const statusPill = (st, label) => {
+    const cls = ["pending_teacher", "pending_mushref"].includes(st)
+      ? "warn"
+      : st === "rejected"
+        ? "danger"
+        : "";
+    return `<span class="status-tag ${cls}">${escapeHtml(label)}</span>`;
+  };
+  return `
+    <div class="section-card" style="margin-top:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <h3 style="margin:0;">ছুটি ও গেট পাস লগ হিস্ট্রি (স্থায়ী রেকর্ড)</h3>
+        <select id="leaveHistRangeSel" style="padding:5px 8px;border:1px solid var(--border);border-radius:8px;font-size:0.8rem;background:#fff;">
+          <option value="30">গত ১ মাস (৩০ দিন)</option>
+          <option value="180" selected>গত ৬ মাস</option>
+          <option value="365">গত ১ বছর</option>
+          <option value="all">সব রেকর্ড</option>
+        </select>
+      </div>
+      <div id="leaveHistBody"></div>
+    </div>
+  `;
+}
+
+function bindLeaveHistoryFilter(wf) {
+  const sel = el("leaveHistRangeSel");
+  const body = el("leaveHistBody");
+  if (!sel || !body || !wf) return;
+  const draw = () => {
+    const val = sel.value;
+    const now = new Date();
+    const rows = wf.leaveHistory.filter((r) => {
+      if (val === "all" || !r.date) return true;
+      const days = Number(val) || 180;
+      const dt = new Date(r.date + "T00:00:00");
+      if (isNaN(dt.getTime())) return true;
+      return (now - dt) / (1000 * 60 * 60 * 24) <= days;
+    });
+    if (rows.length === 0) {
+      body.innerHTML = `<div class="state-box" style="padding:10px;">এই সময়ে কোনো ছুটি বা গেট পাসের হিস্ট্রি নেই।</div>`;
+      return;
+    }
+    body.innerHTML = `<ul class="data-list">${rows.slice(0, 50).map((l) => {
+      const cls = ["pending_teacher", "pending_mushref", "approved_for_gate", "approved"].includes(l.status)
+        ? "warn"
+        : l.status === "rejected"
+          ? "danger"
+          : "";
+      return `<li>
+        <div>
+          <strong>${escapeHtml(l.studentName)}</strong>
+          <div style="color:var(--text-muted);font-size:0.78rem;">${escapeHtml(l.date || "")}${l.returnDate ? " → " + escapeHtml(l.returnDate) : ""}${l.reason ? " • " + escapeHtml(l.reason) : ""}</div>
+        </div>
+        <span class="status-tag ${cls}">${escapeHtml(l.statusLabel)}</span>
+      </li>`;
+    }).join("")}</ul>`;
+  };
+  sel.onchange = draw;
+  draw();
+}
+
+let _notifTimer = null;
+function startNotificationPolling() {
+  if (_notifTimer) clearInterval(_notifTimer);
+  _notifTimer = setInterval(() => {
+    if (state.session) refreshNotifications();
+  }, 45000);
 }
 
 async function refreshNotifications() {
@@ -273,61 +367,32 @@ async function refreshNotifications() {
   const listEl = el("notifList");
   if (!state.session) return;
   try {
-    const [items, leaves] = await Promise.all([
-      fetchNotifications(state.session, 60),
-      fetchLeaveApplicationsForPanel(state.session, 30),
-    ]);
-    state.notifications = items;
-    state.leaves = leaves;
-    state.moduleBadges = computeModuleBadges(items, state.panelKey, state.session.uid);
-
-    const urgentCount = items.filter((n) => n.actionRequired === true && n.actionCompleted !== true).length;
-    const unreadCount = items.filter((n) => isUnreadByUser(n, state.session.uid)).length;
-    const badgeCount = urgentCount || unreadCount;
-
-    if (badgeCount > 0) {
-      badge.textContent = toBnNumber(badgeCount);
+    const items = await fetchNotificationsForSession(state.session);
+    if (items.length > 0) {
+      badge.textContent = toBnNumber(items.length);
       badge.classList.remove("hidden");
+      listEl.innerHTML = items
+        .map((n, idx) => {
+          const dotColor = n.tone === "red" ? "#dc2626" : n.tone === "yellow" ? "#f59e0b" : "#059669";
+          const bgTint = n.tone === "red" ? "#fef2f2" : n.tone === "yellow" ? "#fffbeb" : "#ffffff";
+          return `<div class="dropdown-item" data-notif-idx="${idx}" data-notif-route="${escapeHtml(n.route || "")}" style="cursor:${n.route ? "pointer" : "default"};background:${bgTint};border-left:3px solid ${dotColor};margin-bottom:4px;border-radius:6px;">
+            <strong style="display:flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;"></span>${escapeHtml(n.title || "বিজ্ঞপ্তি")}</strong>
+            <small style="color:var(--text-muted)">${escapeHtml(n.body || "")}</small>
+          </div>`;
+        })
+        .join("");
+      listEl.querySelectorAll("[data-notif-route]").forEach((row) => {
+        const route = row.getAttribute("data-notif-route");
+        if (route) {
+          row.onclick = () => {
+            el("notifMenu").classList.add("hidden");
+            navigateTo(route);
+          };
+        }
+      });
     } else {
       badge.classList.add("hidden");
-    }
-
-    const preview = items.slice(0, 6);
-    listEl.innerHTML = preview.length
-      ? preview.map((n) => {
-          const pri = resolveNotificationPriority(n);
-          const dotCls = pri === "red" ? "alert-pill-red" : (pri === "yellow" ? "alert-pill-yellow" : "alert-pill-green");
-          const dotTxt = pri === "red" ? "জরুরি" : (pri === "yellow" ? "নতুন" : "পড়া");
-          const targetId = resolveTargetNavItem(n, state.panelKey);
-          return `<button type="button" class="dropdown-item notif-dd-item" data-dd-notif-id="${escapeHtml(n.id)}" data-dd-target="${escapeHtml(targetId)}">
-            <div class="notif-dd-head"><strong>${escapeHtml(n.title || "বিজ্ঞপ্তি")}</strong><span class="alert-pill ${dotCls}">${dotTxt}</span></div>
-            <div class="notif-dd-body">${escapeHtml(n.body || "")}</div>
-            <div class="notif-dd-time">${escapeHtml(formatRelativeTimeBn(n.createdAt || n.timestamp))}</div>
-          </button>`;
-        }).join("")
-      : `<div class="state-box" style="padding:10px;">কোনো নোটিফিকেশন নেই।</div>`;
-
-    listEl.querySelectorAll("[data-dd-notif-id]").forEach((btn) => {
-      btn.onclick = async () => {
-        el("notifMenu").classList.add("hidden");
-        await markNotificationRead(state.session, btn.dataset.ddNotifId);
-        await refreshNotifications();
-        navigateTo(btn.dataset.ddTarget || "notifications");
-      };
-    });
-
-    renderSidebar();
-    updateDashboardAlertBanner();
-
-    if (state.activeItemId === "notifications") {
-      renderNotificationCenterView(
-        el("contentArea"),
-        state.session,
-        state.notifications,
-        state.leaves,
-        state.panelKey,
-        getNotifCallbacks()
-      );
+      listEl.innerHTML = `<div class="state-box" style="padding:10px;">নতুন কোনো নোটিফিকেশন নেই।</div>`;
     }
   } catch {
     badge.classList.add("hidden");
@@ -359,15 +424,49 @@ async function renderDashboardView() {
   try {
     let html = "";
     const pk = state.panelKey;
+    const wf = await loadLiveWorkflowBadges(state.session).catch(() => null);
+    const liveStrip = renderLiveBadgesStrip(wf, pk);
+    const showHistory = ["admin", "teacher", "mushref", "gatekeeper"].includes(pk);
 
     if (pk === "admin") {
       const data = await loadAdminDashboard(state.session);
+      const acct = data.accountSummary || { totalAccounts: 0, activeAccounts: 0, pendingAccounts: 0, byRole: {} };
+      const roleRows = [
+        ["developer", "ডেভেলপার"],
+        ["super_admin", "পুরোনো সুপার অ্যাডমিন"],
+        ["president", "সভাপতি"],
+        ["secretary", "সাধারণ সম্পাদক"],
+        ["treasurer", "কোষাধ্যক্ষ"],
+        ["admin", "অ্যাডমিন"],
+        ["teacher", "শিক্ষক (Teacher)"],
+        ["guardian", "অভিভাবক (Guardian)"],
+        ["accountant", "হিসাবরক্ষক (Accountant)"],
+        ["mushref", "মুশরেফ (Mushrif)"],
+        ["gatekeeper", "গেটকিপার (Gatekeeper)"],
+      ];
       html = `
         <div class="page-head">
           <div><h1>অ্যাডমিন ড্যাশবোর্ড</h1><p>কেন্দ্রীয় নিয়ন্ত্রণ ব্যবস্থা (লাইভ Firestore)</p></div>
           <span class="role-pill">🛡️ ${escapeHtml(roleLabel)}</span>
         </div>
+        ${liveStrip}
         ${renderKpis(data.kpis)}
+        <div class="section-card" style="margin-bottom:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <h3 style="margin:0;">প্যানেলভিত্তিক অ্যাকাউন্ট সংখ্যা (লাইভ)</h3>
+            <button type="button" class="btn btn-outline btn-sm" id="dashGoUsersBtn">ব্যবহারকারী ও রোল দেখুন</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;">
+            ${roleRows.map(([rk, label]) => {
+              const info = (acct.byRole && acct.byRole[rk]) || { total: 0, active: 0, pending: 0 };
+              return `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:#fff;">
+                <div style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(label)}</div>
+                <div style="font-size:1.25rem;font-weight:700;color:var(--emerald-900);margin:2px 0;">${toBnNumber(info.active)} <span style="font-size:0.75rem;font-weight:500;color:var(--text-muted);">সক্রিয়</span></div>
+                <div style="font-size:0.72rem;color:${info.pending > 0 ? "var(--warning)" : "var(--text-muted)"};">মোট ${toBnNumber(info.total)} • পেন্ডিং ${toBnNumber(info.pending)}</div>
+              </div>`;
+            }).join("")}
+          </div>
+        </div>
         <div class="panel-grid">
           <div class="section-card">
             <h3>সাম্প্রতিক নোটিশ</h3>
@@ -379,10 +478,24 @@ async function renderDashboardView() {
           </div>
         </div>
       `;
+    } else if (["developer", "president", "secretary", "treasurer"].includes(pk)) {
+      const roleDescriptions = {
+        developer: "সকল প্যানেল, অ্যাকাউন্ট, রোল, পারমিশন ও সিস্টেম নিরাপত্তার সর্বোচ্চ নিয়ন্ত্রণ।",
+        president: "প্রতিষ্ঠানের সার্বিক অগ্রগতি ও গুরুত্বপূর্ণ কার্যক্রম পর্যবেক্ষণ।",
+        secretary: "প্রশাসনিক কার্যক্রম, নোটিশ ও সমন্বয় ব্যবস্থাপনা।",
+        treasurer: "প্রতিষ্ঠানের বাজেট, আয়-ব্যয় ও আর্থিক প্রতিবেদন পর্যবেক্ষণ।",
+      };
+      html = `
+        <div class="page-head"><div><h1>${escapeHtml(roleLabel)} ড্যাশবোর্ড</h1><p>${escapeHtml(roleDescriptions[pk])}</p></div><span class="role-pill">🔐 ${escapeHtml(roleLabel)}</span></div>
+        ${liveStrip}
+        <div class="section-card"><h3>আপনার প্যানেল</h3><p>আপনার নির্ধারিত দায়িত্ব ও অনুমতি অনুযায়ী মেনু থেকে কার্যক্রম পরিচালনা করুন।</p>
+        ${pk === "developer" ? '<p><strong>সতর্কতা:</strong> অ্যাকাউন্ট/রোল পরিবর্তন ও সিস্টেম কনফিগারেশন কেবল Developer কর্তৃক অনুমোদিত হবে।</p>' : ""}
+        </div>`;
     } else if (pk === "teacher") {
       const data = await loadTeacherDashboard(state.session);
       html = `
         <div class="page-head"><div><h1>শিক্ষক ড্যাশবোর্ড</h1><p>নিজের ক্লাস, রুটিন, উপস্থিতি ও পাঠদানের সারসংক্ষেপ</p></div><span class="role-pill">👨‍🏫 ${escapeHtml(roleLabel)}</span></div>
+        ${liveStrip}
         ${renderKpis(data.kpis)}
         <div class="panel-grid">
           <div class="section-card"><h3>সাম্প্রতিক পাঠ ও অগ্রগতি</h3>${renderListOrEmpty(data.lessons, (l) => `<li><div><strong>${escapeHtml(l.title || "পাঠ")}</strong><div style="color:var(--text-muted);font-size:0.8rem;">${escapeHtml(l.dueDate || "")}</div></div><span class="status-tag">পাঠ</span></li>`, "কোনো পাঠ রেকর্ড পাওয়া যায়নি।")}</div>
@@ -413,6 +526,7 @@ async function renderDashboardView() {
       const data = await loadMushrefDashboard(state.session);
       html = `
         <div class="page-head"><div><h1>মুশরেফ ড্যাশবোর্ড</h1><p>আবাসিক শিক্ষার্থী, রুম/সিট, খাবার ও ছুটির আবেদন</p></div><span class="role-pill">🏠 ${escapeHtml(roleLabel)}</span></div>
+        ${liveStrip}
         ${renderKpis(data.kpis)}
         <div class="panel-grid">
           <div class="section-card"><h3>অপেক্ষমাণ ছুটির আবেদন</h3>${renderListOrEmpty(data.leaves, (l) => `<li><div><strong>${escapeHtml(l.studentName || l.studentId || "শিক্ষার্থী")}</strong><div style="color:var(--text-muted);font-size:0.8rem;">${escapeHtml(l.outDate || "")} → ${escapeHtml(l.returnDate || "")}</div></div><span class="status-tag warn">অপেক্ষমাণ</span></li>`, "কোনো অপেক্ষমাণ ছুটির আবেদন নেই।")}</div>
@@ -423,6 +537,7 @@ async function renderDashboardView() {
       const data = await loadGatekeeperDashboard(state.session);
       html = `
         <div class="page-head"><div><h1>গেটকিপার ড্যাশবোর্ড</h1><p>শিক্ষার্থী প্রবেশ/বাহির, অনুমোদিত ছুটি ও ভিজিটর রেজিস্টার</p></div><span class="role-pill">🚪 ${escapeHtml(roleLabel)}</span></div>
+        ${liveStrip}
         ${renderKpis(data.kpis)}
         <div class="panel-grid">
           <div class="section-card"><h3>অনুমোদিত ছুটির তালিকা (গেট পাস)</h3>${renderListOrEmpty(data.approvedLeaves, (l) => `<li><div><strong>${escapeHtml(l.studentName || l.studentId || "শিক্ষার্থী")}</strong><div style="color:var(--text-muted);font-size:0.8rem;">পাস: ${escapeHtml(l.gatePassId || "ইস্যুকৃত")}</div></div><span class="status-tag gold">অনুমোদিত</span></li>`, "বর্তমানে কোনো অনুমোদিত গেট পাস নেই।")}</div>
@@ -431,7 +546,13 @@ async function renderDashboardView() {
       `;
     }
 
-    el("contentArea").innerHTML = html;
+    el("contentArea").innerHTML = html + (showHistory ? renderLeaveHistoryCard(wf) : "");
+    const goUsersBtn = el("dashGoUsersBtn");
+    if (goUsersBtn) goUsersBtn.onclick = () => navigateTo("admin_users");
+    el("contentArea").querySelectorAll("[data-wf-route]").forEach((btn) => {
+      btn.onclick = () => navigateTo(btn.getAttribute("data-wf-route"));
+    });
+    if (showHistory) bindLeaveHistoryFilter(wf);
   } catch (err) {
     renderError(title, err);
   }
@@ -467,29 +588,28 @@ async function navigateTo(itemId) {
     return;
   }
 
+  const { item } = findNavItemById(state.panelKey, itemId);
+  if (item && !isModuleVisibleToPanel(item, state.panelKey)) {
+    el("contentArea").innerHTML = `<div class="section-card"><div class="state-box error">এই মডিউলটি বর্তমানে আপনার প্যানেলে প্রদর্শনের জন্য অনুমোদিত নয়।</div></div>`;
+    return;
+  }
   state.activeItemId = itemId;
   closeMobileSidebar();
   renderSidebar();
   renderBreadcrumb();
-
-  if (itemId === "notifications") {
-    updateDashboardAlertBanner();
-    renderNotificationCenterView(
-      el("contentArea"),
-      state.session,
-      state.notifications,
-      state.leaves,
-      state.panelKey,
-      getNotifCallbacks()
-    );
-    return;
-  }
-
-  updateDashboardAlertBanner();
-  const { item } = findNavItemById(state.panelKey, itemId);
   const content = el("contentArea");
 
-  if (state.panelKey === "teacher" && item?.teacherSpecial === "prayer") {
+  if (item?.governanceFinance) {
+    await renderGovernanceFinance(content, state.session);
+  } else if (item?.panelSpecial === "connections") {
+    renderPanelConnections(content, state.panelKey);
+  } else if (state.panelKey === "developer" && item?.adminSpecial === "developer") {
+    await renderDeveloperBuilderView(content, state.session);
+  } else if (state.panelKey === "developer" && item?.adminSpecial === "users") {
+    await renderAdminUsersView(content, state.session);
+  } else if (state.panelKey === "developer" && item?.adminSpecial === "reports") {
+    await renderAdminReportsView(content, state.session);
+  } else if (state.panelKey === "teacher" && item?.teacherSpecial === "prayer") {
     await renderStaffPrayerView(content, state.session);
   } else if (state.panelKey === "teacher") {
     await renderTeacherModule(content, item?.teacherModule || "dashboard", state.session);
@@ -544,7 +664,9 @@ function enterSession(session) {
   syncInstitutionBranding(session.institutionId);
   renderSidebar();
   renderBreadcrumb();
+  loadSystemModulePanelAssignments(session).then(map => { state.modulePanelAccess = map || {}; renderSidebar(); }).catch(() => {});
   refreshNotifications();
+  startNotificationPolling();
   renderDashboardView();
 }
 
@@ -633,22 +755,43 @@ function bindEvents() {
   el("sidebarLogoutBtn").onclick = doLogout;
   el("menuLogoutBtn").onclick = doLogout;
 
-  el("notifBtn").onclick = (e) => {
-    e.stopPropagation();
-    el("notifMenu").classList.toggle("hidden");
-    el("profileMenu").classList.add("hidden");
-  };
-  if (el("viewAllNotifBtn")) {
-    el("viewAllNotifBtn").onclick = () => {
-      el("notifMenu").classList.add("hidden");
-      navigateTo("notifications");
-    };
+  const notifBtn = el("notifBtn");
+  const notifMenu = el("notifMenu");
+  const notifRefreshBtn = el("notifRefreshBtn");
+  const profileBtn = el("profileBtn");
+  const profileMenu = el("profileMenu");
+
+  if (notifBtn && notifMenu) {
+    notifBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const willOpen = notifMenu.classList.contains("hidden");
+      notifMenu.classList.toggle("hidden", !willOpen);
+      notifBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (profileMenu) profileMenu.classList.add("hidden");
+      if (willOpen) await refreshNotifications();
+    });
+    notifMenu.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
   }
-  el("profileBtn").onclick = (e) => {
-    e.stopPropagation();
-    el("profileMenu").classList.toggle("hidden");
-    el("notifMenu").classList.add("hidden");
-  };
+  if (notifRefreshBtn) {
+    notifRefreshBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearDashboardCache();
+      await refreshNotifications();
+    });
+  }
+  if (profileBtn && profileMenu) {
+    profileBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      profileMenu.classList.toggle("hidden");
+      if (notifMenu) notifMenu.classList.add("hidden");
+      if (notifBtn) notifBtn.setAttribute("aria-expanded", "false");
+    });
+  }
   el("refreshDashBtn").onclick = () => {
     clearDashboardCache();
     navigateTo(state.activeItemId);
@@ -705,9 +848,25 @@ function bindEvents() {
     }
   }
 
-  document.addEventListener("click", () => {
-    el("notifMenu").classList.add("hidden");
-    el("profileMenu").classList.add("hidden");
+  document.addEventListener("click", (e) => {
+    const nm = el("notifMenu");
+    const nb = el("notifBtn");
+    const pm = el("profileMenu");
+    const pb = el("profileBtn");
+    if (nm && nb && !nm.contains(e.target) && !nb.contains(e.target)) {
+      nm.classList.add("hidden");
+      nb.setAttribute("aria-expanded", "false");
+    }
+    if (pm && pb && !pm.contains(e.target) && !pb.contains(e.target)) {
+      pm.classList.add("hidden");
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (el("notifMenu")) el("notifMenu").classList.add("hidden");
+      if (el("notifBtn")) el("notifBtn").setAttribute("aria-expanded", "false");
+      if (el("profileMenu")) el("profileMenu").classList.add("hidden");
+    }
   });
 }
 

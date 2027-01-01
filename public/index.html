@@ -17,8 +17,8 @@
     <div class="auth-card">
       <div class="auth-header">
         <div class="auth-brand-badge">🕌</div>
-        <h1>মাদ্রাসা ম্যানেজমেন্ট ERP</h1>
-        <p>৬-প্যানেল নিরাপদ প্রবেশদ্বার • Firebase Auth ও Firestore</p>
+        <h1>মাদরাসাতুল হাদীস</h1>
+        <p>৯৪, কাজী আলাউদ্দিন রোড, নাজির বাজার,ঢাকা</p>
       </div>
       <div class="auth-body">
         <div id="authAlert" class="alert alert-info hidden"></div>
@@ -66,13 +66,13 @@
         </form>
 
         <div class="auth-footer-note">
-          প্যানেলসমূহ: অ্যাডমিন • শিক্ষক • হিসাবরক্ষক • অভিভাবক • মুশরেফ • গেটকিপার
+          প্যানেলসমূহ: ডেভেলপার • সভাপতি • সাধারণ সম্পাদক • কোষাধ্যক্ষ • অ্যাডমিন • শিক্ষক • হিসাবরক্ষক • অভিভাবক • মুশরেফ • গেটকিপার
         </div>
       </div>
     </div>
   </section>
 
-  <!-- ==================== AUTHENTICATED 6-PANEL APP SHELL ==================== -->
+  <!-- ==================== AUTHENTICATED MULTI-PANEL APP SHELL ==================== -->
   <div id="appShell" class="app-shell hidden">
     <div id="sidebarOverlay" class="sidebar-overlay"></div>
 
@@ -103,14 +103,16 @@
         <div class="topbar-right">
           <button type="button" id="bioLockBtn" class="quick-bio-btn" title="ফিঙ্গারপ্রিন্ট লক">🔒 ফিঙ্গারপ্রিন্ট</button>
           <div class="dropdown">
-            <button type="button" id="notifBtn" class="icon-btn" aria-label="নোটিফিকেশন">
+            <button type="button" id="notifBtn" class="icon-btn" aria-label="নোটিফিকেশন" aria-expanded="false" aria-controls="notifMenu">
               🔔
               <span id="notifBadge" class="dot-badge hidden">০</span>
             </button>
-            <div id="notifMenu" class="dropdown-menu hidden">
-              <div class="dropdown-menu-title">নোটিফিকেশন</div>
+            <div id="notifMenu" class="dropdown-menu hidden" role="menu" aria-label="নোটিফিকেশন তালিকা">
+              <div class="dropdown-menu-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span>নোটিফিকেশন</span>
+                <button type="button" id="notifRefreshBtn" class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:0.72rem;">↻ রিফ্রেশ</button>
+              </div>
               <div id="notifList"><div class="state-box" style="padding:10px;">লোড হচ্ছে...</div></div>
-              <button type="button" id="viewAllNotifBtn" class="dropdown-item dropdown-view-all">সব নোটিফিকেশন দেখুন →</button>
             </div>
           </div>
 
@@ -131,7 +133,6 @@
         </div>
       </header>
 
-      <div id="dashboardAlertHost" class="dashboard-alert-host hidden"></div>
       <main id="contentArea" class="content"></main>
       <footer class="islamic-footer">
         <div class="bismillah">بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيْمِ</div>

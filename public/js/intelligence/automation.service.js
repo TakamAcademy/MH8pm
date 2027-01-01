@@ -73,15 +73,15 @@ export const AUTOMATION_TEMPLATES = Object.freeze([
 ]);
 
 export const REPORT_MODULES = Object.freeze([
-  { id: "students", label: "শিক্ষার্থী", collection: "students", allowedRoles: ["super_admin", "admin", "teacher", "mushref"], fields: ["studentId", "name", "className", "section", "roll", "status", "isResidential"] },
-  { id: "attendance", label: "উপস্থিতি", collection: "attendance", allowedRoles: ["super_admin", "admin", "teacher"], fields: ["date", "studentName", "className", "section", "status", "markedBy"] },
-  { id: "fees", label: "ফি ও বকেয়া", collection: "fee_records", allowedRoles: ["super_admin", "admin", "accountant"], fields: ["date", "studentName", "month", "amountPaisa", "paidPaisa", "duePaisa", "status"] },
-  { id: "transactions", label: "আয়-ব্যয় লেনদেন", collection: "transactions", allowedRoles: ["super_admin", "admin", "accountant"], fields: ["date", "type", "category", "amountPaisa", "reference", "status"] },
-  { id: "donations", label: "দান ও অনুদান", collection: "donations", allowedRoles: ["super_admin", "admin", "accountant"], fields: ["date", "donorName", "category", "amountPaisa", "status"] },
-  { id: "results", label: "পরীক্ষার ফলাফল", collection: "results", allowedRoles: ["super_admin", "admin", "teacher"], fields: ["examName", "studentName", "className", "totalMarks", "grade", "status"] },
-  { id: "leave_requests", label: "ছুটির আবেদন", collection: "leave_requests", allowedRoles: ["super_admin", "admin", "mushref", "gatekeeper"], fields: ["studentName", "fromDate", "toDate", "reason", "status"] },
-  { id: "hostel_attendance", label: "আবাসিক উপস্থিতি", collection: "hostel_attendance", allowedRoles: ["super_admin", "admin", "mushref"], fields: ["date", "session", "studentName", "roomNo", "status"] },
-  { id: "gate_logs", label: "গেট Entry/Exit", collection: "gate_logs", allowedRoles: ["super_admin", "admin", "gatekeeper", "mushref"], fields: ["date", "studentName", "direction", "verifiedBy", "status"] },
+  { id: "students", label: "শিক্ষার্থী", collection: "students", allowedRoles: ["developer", "super_admin", "admin", "teacher", "mushref"], fields: ["studentId", "name", "className", "section", "roll", "status", "isResidential"] },
+  { id: "attendance", label: "উপস্থিতি", collection: "attendance", allowedRoles: ["developer", "super_admin", "admin", "teacher"], fields: ["date", "studentName", "className", "section", "status", "markedBy"] },
+  { id: "fees", label: "ফি ও বকেয়া", collection: "fee_records", allowedRoles: ["developer", "super_admin", "admin", "accountant"], fields: ["date", "studentName", "month", "amountPaisa", "paidPaisa", "duePaisa", "status"] },
+  { id: "transactions", label: "আয়-ব্যয় লেনদেন", collection: "transactions", allowedRoles: ["developer", "super_admin", "admin", "accountant"], fields: ["date", "type", "category", "amountPaisa", "reference", "status"] },
+  { id: "donations", label: "দান ও অনুদান", collection: "donations", allowedRoles: ["developer", "super_admin", "admin", "accountant"], fields: ["date", "donorName", "category", "amountPaisa", "status"] },
+  { id: "results", label: "পরীক্ষার ফলাফল", collection: "results", allowedRoles: ["developer", "super_admin", "admin", "teacher"], fields: ["examName", "studentName", "className", "totalMarks", "grade", "status"] },
+  { id: "leave_requests", label: "ছুটির আবেদন", collection: "leave_requests", allowedRoles: ["developer", "super_admin", "admin", "mushref", "gatekeeper"], fields: ["studentName", "fromDate", "toDate", "reason", "status"] },
+  { id: "hostel_attendance", label: "আবাসিক উপস্থিতি", collection: "hostel_attendance", allowedRoles: ["developer", "super_admin", "admin", "mushref"], fields: ["date", "session", "studentName", "roomNo", "status"] },
+  { id: "gate_logs", label: "গেট Entry/Exit", collection: "gate_logs", allowedRoles: ["developer", "super_admin", "admin", "gatekeeper", "mushref"], fields: ["date", "studentName", "direction", "verifiedBy", "status"] },
 ]);
 
 export function buildIdempotencyKey(automationId, triggerEvent, dateBucket, entityId = "all") {
@@ -289,9 +289,9 @@ export function exportReportToCsv(reportResult) {
  */
 export async function fetchRealAnalytics(session) {
   const instId = session.institutionId;
-  const canAcademic = ["super_admin", "admin", "teacher"].includes(session.role);
-  const canFinance = ["super_admin", "admin", "accountant"].includes(session.role);
-  const canResidential = ["super_admin", "admin", "mushref"].includes(session.role);
+  const canAcademic = ["developer", "super_admin", "admin", "teacher"].includes(session.role);
+  const canFinance = ["developer", "super_admin", "admin", "accountant"].includes(session.role);
+  const canResidential = ["developer", "super_admin", "admin", "mushref"].includes(session.role);
 
   const safeFetch = async (colName, max = 300) => {
     try {
@@ -433,7 +433,7 @@ export async function askRuleBasedAssistant(session, userQuestion) {
 
   // 1. Attendance questions
   if (/উপস্থিত|অনুপস্থিত|attendance|absent|present/i.test(qText)) {
-    if (!["super_admin", "admin", "teacher"].includes(session.role)) {
+    if (!["developer", "super_admin", "admin", "teacher"].includes(session.role)) {
       return {
         mode: "rule-based",
         permissionOk: false,
@@ -460,7 +460,7 @@ export async function askRuleBasedAssistant(session, userQuestion) {
 
   // 2. Finance / Fee due questions
   if (/টাকা|জমা|বকেয়া|বেতন|fee|due|income|expense|আয়|ব্যয়/i.test(qText)) {
-    if (!["super_admin", "admin", "accountant"].includes(session.role)) {
+    if (!["developer", "super_admin", "admin", "accountant"].includes(session.role)) {
       return {
         mode: "rule-based",
         permissionOk: false,
@@ -482,7 +482,7 @@ export async function askRuleBasedAssistant(session, userQuestion) {
 
   // 3. Marks submission / exam questions
   if (/marks|মার্ক|পরীক্ষা|ফলাফল|result|exam/i.test(qText)) {
-    if (!["super_admin", "admin", "teacher"].includes(session.role)) {
+    if (!["developer", "super_admin", "admin", "teacher"].includes(session.role)) {
       return {
         mode: "rule-based",
         permissionOk: false,
@@ -500,7 +500,7 @@ export async function askRuleBasedAssistant(session, userQuestion) {
 
   // 4. Residential / leave questions
   if (/আবাসিক|ছুটি|hostel|leave|room/i.test(qText)) {
-    if (!["super_admin", "admin", "mushref", "gatekeeper"].includes(session.role)) {
+    if (!["developer", "super_admin", "admin", "mushref", "gatekeeper"].includes(session.role)) {
       return {
         mode: "rule-based",
         permissionOk: false,
@@ -519,7 +519,7 @@ export async function askRuleBasedAssistant(session, userQuestion) {
 
   // 5. Pending workflows / tasks
   if (/pending|workflow|কাজ|task|বাকি/i.test(lower)) {
-    if (!["super_admin", "admin"].includes(session.role)) {
+    if (!["developer", "super_admin", "admin"].includes(session.role)) {
       return {
         mode: "rule-based",
         permissionOk: false,

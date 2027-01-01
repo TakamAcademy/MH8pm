@@ -1,5 +1,5 @@
 {
   "projects": {
-    "default": "madrasa-live-fed21"
+    "default": "YOUR_FIREBASE_PROJECT_ID"
   }
 }

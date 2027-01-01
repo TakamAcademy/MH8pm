@@ -3,6 +3,9 @@
  * Super Admin ONLY. Emerald Green / White / Gold Bengali responsive dashboard.
  * Includes Drag-and-Drop + mobile Up/Down reorder fallback and Desktop/Tablet/Mobile preview.
  */
+import { ADMIN_MODULE_DEFS } from "../admin/admin-modules.config.js";
+import { doc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { db } from "../firebase-init.js";
 import {
   ALL_PANELS,
   FORM_FIELD_TYPES,
@@ -54,6 +57,7 @@ function toast(msg, err = false) {
 const DEV_TABS = [
   { id: "dashboard", label: "📊 ড্যাশবোর্ড" },
   { id: "modules", label: "🧩 Module Manager" },
+  { id: "connections", label: "🔗 মডিউল-প্যানেল সংযোগ" },
   { id: "forms", label: "📝 Form Builder" },
   { id: "pages", label: "📄 Page Builder" },
   { id: "menus", label: "🧭 Menu Builder" },
@@ -88,9 +92,9 @@ function pubAction(col, row) {
 }
 
 export async function renderDeveloperBuilderView(container, session) {
-  if (!session || session.role !== "super_admin") {
+  if (!session || !["developer", "super_admin"].includes(session.role)) {
     container.innerHTML = notice(
-      "অননুমোদিত অ্যাক্সেস (403): Developer Mode ও Visual System Builder শুধুমাত্র অনুমোদিত Super Admin ব্যবহার করতে পারবেন।",
+      "অননুমোদিত অ্যাক্সেস (403): Developer Mode ও Visual System Builder শুধুমাত্র Developer (এবং স্থানান্তরকালীন পুরোনো Super Admin) ব্যবহার করতে পারবেন।",
       "danger"
     );
     return;
@@ -103,9 +107,10 @@ export async function renderDeveloperBuilderView(container, session) {
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
         <div>
           <h2 style="margin:0;color:#0b6e4f;">🛠️ Developer Mode & Visual System Builder</h2>
-          <div style="font-size:12px;color:#556f63;">Super Admin Only • No-Code Customization (Module, Form, Page, Menu, Permission, Workflow, Notification)</div>
+          <div style="font-size:12px;color:#556f63;">Developer Only • সর্বোচ্চ নিয়ন্ত্রণ • No-Code Customization (Module, Form, Page, Menu, Permission, Workflow, Notification)</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${session.role === "super_admin" ? '<button id="btnMigrateDeveloper" style="padding:8px 12px;background:#0b6e4f;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600;">⬆️ Developer রোলে স্থানান্তর</button>' : ""}
           <button id="btnDevExport" style="padding:8px 12px;background:#c9972c;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600;">📥 Blueprint JSON</button>
         </div>
       </div>
@@ -114,6 +119,15 @@ export async function renderDeveloperBuilderView(container, session) {
       </div>
       <div id="devBody"></div>
     `;
+
+    const migrateBtn = container.querySelector("#btnMigrateDeveloper");
+    if (migrateBtn) migrateBtn.addEventListener("click", async () => {
+      if (!confirm("আপনার বর্তমান Super Admin অ্যাকাউন্ট Developer রোলে স্থানান্তর করবেন?")) return;
+      try {
+        await migrateLegacySuperAdminToDeveloper();
+        toast("রোল স্থানান্তর হয়েছে। নিরাপদে লগআউট করে আবার লগইন করুন।");
+      } catch (err) { toast(err.message || "স্থানান্তর ব্যর্থ হয়েছে।", true); }
+    });
 
     container.querySelector("#btnDevExport").addEventListener("click", () => {
       exportFullBlueprintJson(ws);
@@ -130,6 +144,7 @@ export async function renderDeveloperBuilderView(container, session) {
     const body = container.querySelector("#devBody");
     if (activeTab === "dashboard") return renderOverview(body, ws);
     if (activeTab === "modules") return renderModules(body, container, session, ws);
+    if (activeTab === "connections") return renderConnections(body, container, session, ws);
     if (activeTab === "forms") return renderForms(body, container, session, ws);
     if (activeTab === "pages") return renderPages(body, container, session, ws);
     if (activeTab === "menus") return renderMenus(body, container, session, ws);
@@ -178,6 +193,23 @@ function renderOverview(body, ws) {
       ${kpi("Published ভার্সন", ws.versions.length, "#476357")}
     </div>
   `;
+}
+
+function renderConnections(body, container, session, ws) {
+  const panelNames = {developer:"ডেভেলপার",president:"সভাপতি",secretary:"সাধারণ সম্পাদক",treasurer:"কোষাধ্যক্ষ",admin:"অ্যাডমিন",teacher:"শিক্ষক",accountant:"হিসাবরক্ষক",guardian:"অভিভাবক",mushref:"মুশরেফ",gatekeeper:"গেটকিপার"};
+  const configured = Object.fromEntries((ws.modules||[]).filter(m=>m.systemModuleKey).map(m=>[m.systemModuleKey,m.panels||[]]));
+  body.innerHTML = `<div style="background:#fff;border:1px solid #e1ebe5;border-radius:10px;padding:14px;">
+    <h3 style="margin-top:0;color:#0b6e4f;">সিস্টেম মডিউল কোন কোন প্যানেলে দেখাবে</h3>
+    <p style="font-size:13px;color:#52665d;">প্রতিটি মডিউলের জন্য প্যানেল নির্বাচন করে সংরক্ষণ করুন। কোনো সেটিং না থাকলে মডিউলটির ডিফল্ট সংযোগ বহাল থাকবে।</p>
+    <div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr style="background:#e8f5ee;"><th style="padding:9px;text-align:left;">মডিউল</th><th style="padding:9px;text-align:left;">যে প্যানেলে দেখাবে</th><th style="padding:9px;">সংরক্ষণ</th></tr></thead><tbody>
+    ${Object.values(ADMIN_MODULE_DEFS).map(m=>{const chosen=configured[m.key]||m.linkedPanels||[];return `<tr style="border-top:1px solid #edf2ef;"><td style="padding:9px;"><strong>${esc(m.title||m.key)}</strong><div style="color:#718078;font-size:11px;">${esc(m.collection||"")}</div></td><td style="padding:9px;"><div style="display:flex;flex-wrap:wrap;gap:7px;">${ALL_PANELS.map(p=>`<label style="white-space:nowrap;"><input type="checkbox" data-sys-panel="${esc(m.key)}" value="${p}" ${chosen.includes(p)?"checked":""}/> ${esc(panelNames[p]||p)}</label>`).join("")}</div></td><td style="padding:9px;text-align:center;"><button class="btn btn-primary btn-sm" data-save-system-module="${esc(m.key)}">Save</button></td></tr>`}).join("")}
+    </tbody></table></div></div>`;
+  body.querySelectorAll("[data-save-system-module]").forEach(btn=>btn.addEventListener("click",async()=>{
+    const key=btn.dataset.saveSystemModule; const panels=[...body.querySelectorAll(`[data-sys-panel="${key}"]:checked`)].map(x=>x.value);
+    if(!panels.length){toast("অন্তত একটি প্যানেল নির্বাচন করুন।",true);return;}
+    try{await setDoc(doc(db,"module_configs",`system_${key}`),{institutionId:session.institutionId,systemModuleKey:key,moduleId:`system_${key}`,nameBn:ADMIN_MODULE_DEFS[key].title,panels,enabled:true,status:"published",updatedBy:session.uid,updatedAt:serverTimestamp(),createdBy:session.uid,createdAt:serverTimestamp()},{merge:true});toast("মডিউল-প্যানেল সংযোগ সংরক্ষিত হয়েছে। লগইন সেশন রিফ্রেশ হলে প্যানেল মেনু আপডেট হবে।");}
+    catch(err){toast(err.message||"সংরক্ষণ ব্যর্থ",true);}
+  }));
 }
 
 function renderModules(body, container, session, ws) {

@@ -14,3 +14,11 @@
 - `docs/BACKUP_AND_DISASTER_RECOVERY_MANUAL.md`
 - `docs/SECURITY_AUDIT_AND_QA_REPORT.md`
 - `docs/USER_AND_DEVELOPER_MANUAL.md`
+
+
+## রোল ও প্যানেল আপডেট
+বাংলা নির্দেশিকা: `docs/ROLE_SYSTEM_UPDATE_BN.md` — Developer সর্বোচ্চ রোল, সভাপতি, সাধারণ সম্পাদক ও কোষাধ্যক্ষ প্যানেল এবং পুরোনো Super Admin migration।
+
+## সর্বশেষ আর্থিক ও কমিটি ব্যবস্থাপনা আপডেট
+
+- **Financial Governance & Committee Workflows:** পাঁচ ধাপের ভাউচার/Payroll অনুমোদন, Master Account, ফান্ড, বাজেট, ওয়াকফ, সভা ও ফাইল ট্র্যাকিং — বিস্তারিত: `docs/FINANCIAL_GOVERNANCE_AND_COMMITTEE_BN.md`

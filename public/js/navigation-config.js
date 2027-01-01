@@ -3,7 +3,11 @@
  * Zero dead routes — every item maps to a live Firestore-backed view or Admin CRUD module.
  */
 export const ROLE_LABELS_BN = Object.freeze({
-  super_admin: "সুপার অ্যাডমিন",
+  developer: "ডেভেলপার",
+  super_admin: "সুপার অ্যাডমিন (পুরোনো)",
+  president: "সভাপতি",
+  secretary: "সাধারণ সম্পাদক",
+  treasurer: "কোষাধ্যক্ষ",
   admin: "অ্যাডমিন",
   teacher: "শিক্ষক",
   accountant: "হিসাবরক্ষক",
@@ -13,8 +17,41 @@ export const ROLE_LABELS_BN = Object.freeze({
 });
 
 export const PANEL_NAVIGATION = Object.freeze({
+  developer: [
+    { id: "dashboard", label: "ডেভেলপার ড্যাশবোর্ড", icon: "🛠️" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
+    { id: "developer_builder", label: "সিস্টেম ও প্যানেল নিয়ন্ত্রণ", icon: "⚙️", adminSpecial: "developer" },
+    { id: "developer_users", label: "সকল অ্যাকাউন্ট ও রোল নিয়ন্ত্রণ", icon: "👥", adminSpecial: "users" },
+    { id: "developer_reports", label: "সিস্টেম রিপোর্ট", icon: "📈", adminSpecial: "reports" },
+    { id: "developer_audit", label: "অডিট লগ", icon: "🛡️", collection: "audit_logs" },
+  ],
+  president: [
+    { id: "dashboard", label: "সভাপতি ড্যাশবোর্ড", icon: "📊" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
+    { id: "president_reports", label: "প্রতিষ্ঠানের রিপোর্ট", icon: "📈", collection: "audit_logs" },
+  ],
+  secretary: [
+    { id: "dashboard", label: "সাধারণ সম্পাদক ড্যাশবোর্ড", icon: "📊" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
+    { id: "secretary_notices", label: "নোটিশ ও যোগাযোগ", icon: "📢", collection: "notices" },
+  ],
+  treasurer: [
+    { id: "dashboard", label: "কোষাধ্যক্ষ ড্যাশবোর্ড", icon: "📊" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
+    { id: "treasurer_invoices", label: "ফি ও বিল", icon: "🧾", collection: "invoices" },
+    { id: "treasurer_payments", label: "জমা ও পেমেন্ট", icon: "💳", collection: "payments" },
+    { id: "treasurer_expenses", label: "ব্যয়", icon: "📉", collection: "expenses" },
+    { id: "treasurer_salaries", label: "বেতন", icon: "👥", collection: "salaries" },
+    { id: "treasurer_donations", label: "দান ও অনুদান", icon: "🤲", collection: "donations" },
+  ],
   admin: [
     { id: "dashboard", label: "অ্যাডমিন ড্যাশবোর্ড", icon: "📊" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     {
       id: "people_group",
       label: "শিক্ষার্থী, শিক্ষক ও স্টাফ",
@@ -67,7 +104,10 @@ export const PANEL_NAVIGATION = Object.freeze({
 
   teacher: [
     { id: "dashboard", label: "শিক্ষক ড্যাশবোর্ড", icon: "📊", teacherModule: "dashboard" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "t_profile", label: "আমার প্রোফাইল", icon: "👤", teacherModule: "profile" },
+    { id: "t_self_attendance", label: "নিজ হাজিরা", icon: "🕘", teacherModule: "self_attendance" },
     { id: "t_students", label: "ক্লাস ও শিক্ষার্থী", icon: "🏫", teacherModule: "students" },
     { id: "t_attendance", label: "শিক্ষার্থী উপস্থিতি", icon: "✅", teacherModule: "attendance" },
     { id: "t_routines", label: "ক্লাস রুটিন", icon: "🗓️", teacherModule: "routines" },
@@ -84,6 +124,8 @@ export const PANEL_NAVIGATION = Object.freeze({
 
   accountant: [
     { id: "dashboard", label: "হিসাবরক্ষক ড্যাশবোর্ড", icon: "📊", accountantModule: "dashboard" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "acc_fees", label: "শিক্ষার্থী ফি ব্যবস্থাপনা", icon: "🏷️", accountantModule: "fees" },
     { id: "acc_collect", label: "ফি আদায় ও রসিদ", icon: "💵", accountantModule: "collect" },
     { id: "acc_dues", label: "বকেয়া তালিকা", icon: "📄", accountantModule: "dues" },
@@ -100,6 +142,8 @@ export const PANEL_NAVIGATION = Object.freeze({
 
   guardian: [
     { id: "dashboard", label: "অভিভাবক ড্যাশবোর্ড", icon: "📊", guardianModule: "dashboard" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "g_profile", label: "আমার প্রোফাইল", icon: "👤", guardianModule: "profile" },
     { id: "g_children", label: "সন্তানদের তালিকা ও লিংক", icon: "🧒", guardianModule: "children" },
     { id: "g_attendance", label: "সন্তানের উপস্থিতি", icon: "✅", guardianModule: "attendance" },
@@ -119,6 +163,8 @@ export const PANEL_NAVIGATION = Object.freeze({
 
   mushref: [
     { id: "dashboard", label: "মুশরেফ ড্যাশবোর্ড", icon: "📊", mushrefModule: "dashboard" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "m_students", label: "আবাসিক শিক্ষার্থী", icon: "🛏️", mushrefModule: "students" },
     { id: "m_hostels", label: "হোস্টেল ও রুম", icon: "🏢", mushrefModule: "hostels" },
     { id: "m_seats", label: "সিট বরাদ্দ ও স্থানান্তর", icon: "🏠", mushrefModule: "seats" },
@@ -136,6 +182,8 @@ export const PANEL_NAVIGATION = Object.freeze({
 
   gatekeeper: [
     { id: "dashboard", label: "গেটকিপার ড্যাশবোর্ড", icon: "📊", gatekeeperModule: "dashboard" },
+    { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
+    { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "gk_verify", label: "শিক্ষার্থী ও অভিভাবক যাচাই", icon: "🪪", gatekeeperModule: "verify" },
     { id: "gk_entry", label: "শিক্ষার্থী Entry", icon: "🟢", gatekeeperModule: "entry" },
     { id: "gk_exit", label: "শিক্ষার্থী Exit ও হস্তান্তর", icon: "🔴", gatekeeperModule: "exit" },
@@ -153,6 +201,10 @@ export const PANEL_NAVIGATION = Object.freeze({
 });
 
 export function resolvePanelKeyForRole(role) {
+  if (role === "developer") return "developer";
+  if (role === "president") return "president";
+  if (role === "secretary") return "secretary";
+  if (role === "treasurer") return "treasurer";
   if (role === "super_admin" || role === "admin") return "admin";
   if (role === "teacher") return "teacher";
   if (role === "accountant") return "accountant";
