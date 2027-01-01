@@ -33,28 +33,32 @@ function statusBadge(status) {
   return `<span style="padding:3px 8px;border-radius:12px;background:#fef7e0;color:#b06000;font-size:12px;font-weight:600;">অপেক্ষমান</span>`;
 }
 
-async function resolveStudentId(db, institutionId, code) {
+async function resolveStudentMatches(db, institutionId, code) {
   const cleanCode = String(code || "").trim();
-  if (!cleanCode) return null;
+  if (!cleanCode) return [];
 
-  // 1. Try direct Firestore Document ID
+  // 1. Try direct Firestore Document ID (exact & unique)
   const directSnap = await getDoc(doc(db, "students", cleanCode));
-  if (directSnap.exists()) {
-    return directSnap.id;
+  if (directSnap.exists() && directSnap.data()?.institutionId === institutionId) {
+    return [{ id: directSnap.id, ...directSnap.data() }];
   }
 
-  // 2. Search within institution's students by common student ID/roll fields
+  // 2. Search within institution's students: prioritize unique ID/code fields before roll
   const snap = await getDocs(
     query(collection(db, "students"), where("institutionId", "==", institutionId))
   );
-  for (const d of snap.docs) {
-    const s = d.data();
-    const candidates = [s.studentId, s.studentCode, s.admissionNo, s.roll, s.rollNo];
-    if (candidates.some((v) => String(v ?? "").trim() === cleanCode)) {
-      return d.id;
-    }
-  }
-  return null;
+  const allStudents = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((s) => s.status !== "deleted" && s.isDeleted !== true);
+
+  const codeMatches = allStudents.filter((s) =>
+    [s.studentCode, s.studentId, s.admissionNo].some((v) => String(v ?? "").trim() === cleanCode)
+  );
+  if (codeMatches.length) return codeMatches;
+
+  return allStudents.filter((s) =>
+    [s.rollNo, s.roll].some((v) => String(v ?? "").trim() === cleanCode)
+  );
 }
 
 export async function renderGuardianRequestsView(container, session) {
@@ -69,12 +73,12 @@ export async function renderGuardianRequestsView(container, session) {
 
   const q = query(
     collection(db, "workflows"),
-    where("institutionId", "==", institutionId),
-    where("type", "==", "guardian_student_link_request")
+    where("institutionId", "==", institutionId)
   );
   const snap = await getDocs(q);
   const rows = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((r) => r.type === "guardian_student_link_request")
     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 
   const pendingCount = rows.filter((r) => r.status === "pending_admin").length;
@@ -141,12 +145,22 @@ export async function renderGuardianRequestsView(container, session) {
       btn.disabled = true;
       try {
         if (action === "approve") {
-          const matchedStudentId = await resolveStudentId(db, institutionId, studentCode);
-          if (!matchedStudentId) {
+          const matches = await resolveStudentMatches(db, institutionId, studentCode);
+          if (!matches.length) {
             showToast(`"${studentCode}" আইডির কোনো শিক্ষার্থী students কালেকশনে পাওয়া যায়নি।`, "error");
             btn.disabled = false;
             return;
           }
+          if (matches.length > 1) {
+            const names = matches
+              .slice(0, 4)
+              .map((m) => `${m.name || m.nameBn || m.nameEn || m.id} (শ্রেণি: ${m.className || m.classId || "-"})`)
+              .join(", ");
+            showToast(`"${studentCode}" দিয়ে একাধিক শিক্ষার্থী (${matches.length} জন) পাওয়া গেছে: ${names}। ভুল লিংক এড়াতে "ব্যবহারকারী ও রোল → সন্তান লিংক" থেকে সঠিক শিক্ষার্থী সিলেক্ট করুন।`, "error");
+            btn.disabled = false;
+            return;
+          }
+          const matchedStudentId = matches[0].id;
 
           const userSnap = await getDoc(doc(db, "users", requesterUid));
           const existingLinked = userSnap.exists() && Array.isArray(userSnap.data().linkedStudentIds)
