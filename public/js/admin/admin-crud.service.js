@@ -606,3 +606,174 @@ export async function assignSingleClassTeacher(session, classId, teacherId) {
   clearDashboardCache();
   return { classId, teacherId: targetTeacher.id, teacherUserUid: targetTeacher.userUid || null };
 }
+
+
+// ==================== EXCEL (.xlsx/.xls) & CSV IMPORT + TEMPLATE ====================
+export function downloadModuleImportTemplate(modDef) {
+  const fields = (modDef.fields || []).filter((f) => f.type !== "file_image" && f.type !== "file_doc");
+  const headers = fields.map((f) => f.name);
+  const sampleRow = fields.map((f) => {
+    if (f.type === "select" && Array.isArray(f.options) && f.options.length > 0) {
+      return String(f.options[0]).split(":")[0];
+    }
+    if (f.type === "date") return new Date().toISOString().slice(0, 10);
+    if (f.type === "number") return "0";
+    if (f.name === "classId") return "demo_class_default_madrasa_01";
+    if (f.name === "teacherId" || f.name === "classTeacherId") return "demo_teacher_default_madrasa_01";
+    if (f.name === "academicYear") return String(new Date().getFullYear());
+    return `নমুনা_${f.name}`;
+  });
+  const escapeCsvCell = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const csv = [headers.map(escapeCsvCell).join(","), sampleRow.map(escapeCsvCell).join(",")].join("\r\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${modDef.collection}_import_template.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function parseCsvText(text) {
+  const clean = String(text || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const next = clean[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ",") {
+        row.push(cell.trim());
+        cell = "";
+      } else if (ch === "\r" && next === "\n") {
+        row.push(cell.trim());
+        if (row.some((c) => c !== "")) rows.push(row);
+        row = [];
+        cell = "";
+        i++;
+      } else if (ch === "\n" || ch === "\r") {
+        row.push(cell.trim());
+        if (row.some((c) => c !== "")) rows.push(row);
+        row = [];
+        cell = "";
+      } else {
+        cell += ch;
+      }
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== "")) rows.push(row);
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => String(h || "").trim());
+  return rows.slice(1).map((vals) => {
+    const obj = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = vals[idx] ?? "";
+    });
+    return obj;
+  });
+}
+
+export async function parseSpreadsheetFile(file) {
+  if (!file) throw new Error("কোনো ফাইল নির্বাচন করা হয়নি।");
+  const name = String(file.name || "").toLowerCase();
+  if (name.endsWith(".csv")) {
+    const text = await file.text();
+    return parseCsvText(text);
+  }
+  if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
+    if (!window.XLSX) {
+      throw new Error("Excel (.xlsx) রিডার লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন অথবা ফাইলটি CSV (UTF-8) হিসেবে সেভ করে আপলোড করুন।");
+    }
+    const buf = await file.arrayBuffer();
+    const wb = window.XLSX.read(buf, { type: "array" });
+    const firstSheet = wb.SheetNames[0];
+    if (!firstSheet) return [];
+    const ws = wb.Sheets[firstSheet];
+    return window.XLSX.utils.sheet_to_json(ws, { defval: "" });
+  }
+  throw new Error("শুধু .csv, .xlsx বা .xls ফাইল সমর্থিত।");
+}
+
+export async function importModuleRecordsFromRows(modDef, rows, session) {
+  if (!["developer", "super_admin", "admin"].includes(session.role)) {
+    throw new Error("ইমপোর্ট করার অনুমতি নেই।");
+  }
+  const fields = (modDef.fields || []).filter((f) => f.type !== "file_image" && f.type !== "file_doc");
+  let imported = 0;
+  let skipped = 0;
+  const errors = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i] || {};
+    const hasAnyValue = Object.values(raw).some((v) => String(v ?? "").trim() !== "");
+    if (!hasAnyValue) {
+      skipped++;
+      continue;
+    }
+
+    const payload = {};
+    for (const f of fields) {
+      let val = raw[f.name];
+      if (val === undefined) val = raw[f.label];
+      if (val === undefined) continue;
+      if (f.type === "number") {
+        const s = String(val).trim();
+        payload[f.name] = s === "" ? 0 : Number(s);
+      } else if (f.type === "csv_array") {
+        payload[f.name] = String(val).split(",").map((x) => x.trim()).filter(Boolean);
+      } else if (val === "true") {
+        payload[f.name] = true;
+      } else if (val === "false") {
+        payload[f.name] = false;
+      } else {
+        payload[f.name] = String(val).trim();
+      }
+    }
+
+    if (!payload.status) payload.status = "active";
+
+    // আবশ্যক ফিল্ড চেক
+    const missingReq = fields.find((f) => f.required && (payload[f.name] === undefined || payload[f.name] === "" || payload[f.name] === null));
+    if (missingReq) {
+      skipped++;
+      errors.push(`সারি ${i + 2}: আবশ্যক "${missingReq.label}" খালি`);
+      continue;
+    }
+
+    try {
+      await saveModuleRecord(modDef, payload, session, null);
+      imported++;
+    } catch (err) {
+      skipped++;
+      errors.push(`সারি ${i + 2}: ${err?.message || "সেভ ব্যর্থ"}`);
+    }
+  }
+
+  await logAuditEvent({
+    institutionId: session.institutionId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: "IMPORT_SPREADSHEET",
+    entityCollection: modDef.collection,
+    entityId: "bulk_import",
+    summary: `Imported ${imported} records, skipped ${skipped} in ${modDef.collection}`,
+  });
+  clearDashboardCache();
+  return { imported, skipped, errors };
+}

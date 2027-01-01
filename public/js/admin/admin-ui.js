@@ -27,6 +27,9 @@ import {
   createDemoStudentsForAllClasses,
   createDemoDepartmentRoutines,
   setup30Teachers26ClassesDemo,
+  downloadModuleImportTemplate,
+  parseSpreadsheetFile,
+  importModuleRecordsFromRows,
 } from "./admin-crud.service.js";
 import {
   adminCreateUser,
@@ -158,6 +161,9 @@ export async function renderAdminModuleView(container, modKey, session) {
           ${modKey === "students" ? '<button type="button" class="btn btn-gold btn-sm" id="admDemoStudents">প্রতি ক্লাসে ৫ জন Demo</button>' : ""}
           ${(modKey === "classes" || modKey === "teachers") ? '<button type="button" class="btn btn-gold btn-sm" id="admSetup30T26C">৩০ শিক্ষক • ২৬ ক্লাস • ৫ Demo</button>' : ""}
           ${modKey === "routines" ? '<button type="button" class="btn btn-gold btn-sm" id="admDemoKitabRoutine">কিতাব Demo রুটিন</button><button type="button" class="btn btn-outline btn-sm" id="admDemoMaktabRoutine">মক্তব Demo রুটিন</button>' : ""}
+          <button type="button" class="btn btn-outline btn-sm" id="admImportTemplateBtn" title="নমুনা CSV ফরম্যাট ডাউনলোড">নমুনা ফাইল</button>
+          <button type="button" class="btn btn-outline btn-sm" id="admImportFileBtn" title="Excel (.xlsx/.xls) বা CSV ইমপোর্ট">⬆ Excel/CSV Import</button>
+          <input type="file" id="admImportFileInput" accept=".csv,.xlsx,.xls" class="hidden" />
           <button type="button" class="btn btn-outline btn-sm" id="admExportCsv">Excel/CSV</button>
           <button type="button" class="btn btn-outline btn-sm" id="admPrintBtn">PDF/Print</button>
         </div>
@@ -241,6 +247,32 @@ export async function renderAdminModuleView(container, modKey, session) {
     if (kitBtn) kitBtn.onclick = async () => { if (!confirm("কিতাব বিভাগের শিক্ষকদের জন্য ৬ দিন × ৬ পিরিয়ডের Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"কিতাব"); showToast(`${toBnNumber(r.created)}টি কিতাব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
     const makBtn = document.getElementById("admDemoMaktabRoutine");
     if (makBtn) makBtn.onclick = async () => { if (!confirm("মক্তব বিভাগের জন্য আলাদা Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"মক্তব"); showToast(`${toBnNumber(r.created)}টি মক্তব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
+    const tplBtn = document.getElementById("admImportTemplateBtn");
+    if (tplBtn) tplBtn.onclick = () => downloadModuleImportTemplate(modDef);
+    const impBtn = document.getElementById("admImportFileBtn");
+    const impInput = document.getElementById("admImportFileInput");
+    if (impBtn && impInput) {
+      impBtn.onclick = () => { impInput.value = ""; impInput.click(); };
+      impInput.onchange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const rows = await parseSpreadsheetFile(file);
+          if (!rows.length) return showToast("ফাইলে কোনো ডেটা পাওয়া যায়নি।", "error");
+          if (!confirm(`"${file.name}" থেকে ${toBnNumber(rows.length)}টি সারি "${modDef.title}"-এ ইমপোর্ট করবেন?`)) return;
+          impBtn.disabled = true;
+          impBtn.textContent = "ইমপোর্ট হচ্ছে...";
+          const res = await importModuleRecordsFromRows(modDef, rows, session);
+          showToast(`ইমপোর্ট সম্পন্ন: সফল ${toBnNumber(res.imported)}, বাদ ${toBnNumber(res.skipped)}${res.errors.length ? " (" + res.errors[0] + ")" : ""}`);
+          await loadAndDraw();
+        } catch (err) {
+          showToast(err.message || "ইমপোর্ট ব্যর্থ হয়েছে।", "error");
+        } finally {
+          impBtn.disabled = false;
+          impBtn.textContent = "⬆ Excel/CSV Import";
+        }
+      };
+    }
     document.getElementById("admExportCsv").onclick = () => exportRowsToCsv(`${modDef.collection}_export`, filtered, cols);
     document.getElementById("admPrintBtn").onclick = () => printReportHtml(modDef.title, cols, filtered);
     document.getElementById("admSearchInput").oninput = (e) => { state.search = e.target.value; state.page = 1; drawTable(); };
