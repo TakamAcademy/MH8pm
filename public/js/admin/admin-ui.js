@@ -27,6 +27,7 @@ import {
   createDemoStudentsForAllClasses,
   createDemoDepartmentRoutines,
   setup30Teachers26ClassesDemo,
+  assignSingleClassTeacher,
   downloadModuleImportTemplate,
   parseSpreadsheetFile,
   importModuleRecordsFromRows,
@@ -422,7 +423,11 @@ export async function renderAdminModuleView(container, modKey, session) {
 export async function renderAdminUsersView(container, session) {
   container.innerHTML = `<div class="page-head"><div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা</h1></div></div><div class="section-card"><div class="state-box">⏳ ব্যবহারকারী তালিকা লোড হচ্ছে...</div></div>`;
   try {
-    const users = await listModuleRecords("users", session.institutionId, { includeArchived: true });
+    const [users, classes] = await Promise.all([
+      listModuleRecords("users", session.institutionId, { includeArchived: true }),
+      listModuleRecords("classes", session.institutionId).catch(() => []),
+    ]);
+    const classNameById = new Map(classes.map((c) => [c.id, `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`]));
     const canAssignPrivilegedRoles = ["developer", "super_admin"].includes(session.role);
     const roleOptions = [...new Set([
       ...(canAssignPrivilegedRoles ? ["developer", "president", "secretary", "treasurer"] : []),
@@ -437,11 +442,13 @@ export async function renderAdminUsersView(container, session) {
       <div class="section-card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>নাম</th><th>Email</th><th>Role</th><th>যুক্ত সন্তান (ID)</th><th>Status</th><th>অ্যাকশন</th></tr></thead>
+            <thead><tr><th>নাম</th><th>Email</th><th>Role</th><th>Assigned Class</th><th>যুক্ত সন্তান (ID)</th><th>Status</th><th>অ্যাকশন</th></tr></thead>
             <tbody>
               ${users.map((u) => {
                 const uid = esc(u.uid || u.id || "");
                 const linked = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.join(", ") : "";
+                const assignedIds = Array.isArray(u.assignedClassIds) ? u.assignedClassIds.filter(Boolean) : [];
+                const assignedLabel = assignedIds.map((cid) => classNameById.get(cid) || cid).join(", ");
                 const curRole = u.role || "guardian";
                 return `
                 <tr>
@@ -452,11 +459,13 @@ export async function renderAdminUsersView(container, session) {
                       ${roleOptions.map((r) => `<option value="${r}" ${curRole === r ? "selected" : ""}>${r}</option>`).join("")}
                     </select>
                   </td>
+                  <td><small style="color:var(--emerald-900);font-weight:600;">${esc(assignedLabel || "—")}</small></td>
                   <td><small style="color:var(--text-muted);">${esc(linked || "—")}</small></td>
                   <td><span class="status-tag ${u.status === "pending" ? "warn" : u.status === "suspended" || u.status === "disabled" ? "danger" : ""}">${esc(u.status)}</span></td>
                   <td class="action-cell">
                     ${u.status === "pending" ? `<button type="button" class="btn btn-primary btn-sm" style="width:auto;" data-approve="${uid}" data-role="${esc(curRole)}">অনুমোদন দিন</button>` : ""}
                     <button type="button" class="btn btn-outline btn-sm" data-save-role="${uid}">Role সেভ</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-assign-class="${uid}" data-current-class="${esc(assignedIds[0] || "")}" data-user-name="${esc(u.displayName || u.email || uid)}">শ্রেণি ID</button>
                     <button type="button" class="btn btn-outline btn-sm" data-link-students="${uid}" data-current-linked="${esc(linked)}">সন্তান ID</button>
                     <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="active">Active</button>
                     <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="suspended">Suspend</button>
@@ -547,6 +556,78 @@ export async function renderAdminUsersView(container, session) {
         } catch (err) {
           showToast(err.message, "error");
         }
+      };
+    });
+
+    container.querySelectorAll("[data-assign-class]").forEach((b) => {
+      b.onclick = () => {
+        const uid = b.dataset.assignClass;
+        const userName = b.dataset.userName || uid;
+        const currentClass = b.dataset.currentClass || "";
+        const optionsHtml = [
+          `<option value="">— কোনো শ্রেণি নয় (দায়িত্ব সরান) —</option>`,
+          ...classes.map((c) => {
+            const label = `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""} — ${c.department || ""}`;
+            return `<option value="${esc(c.id)}" ${currentClass === c.id ? "selected" : ""}>${esc(label)}</option>`;
+          }),
+        ].join("");
+        openModal(`শ্রেণি শিক্ষক দায়িত্ব পরিবর্তন: ${userName}`, `
+          <form id="assignClassForm" class="form-grid">
+            <div class="form-group full">
+              <label>নির্ধারিত শ্রেণি (একজন শিক্ষকের জন্য ১টি শ্রেণি)</label>
+              <select name="classId">${optionsHtml}</select>
+              <small style="color:var(--text-muted);display:block;margin-top:6px;">
+                এই শ্রেণি অন্য কোনো শিক্ষকের কাছে থাকলে সেখান থেকে স্বয়ংক্রিয়ভাবে সরে গিয়ে নতুন শিক্ষকের নামে সেট হবে।
+              </small>
+            </div>
+            <div class="form-group full" style="display:flex;gap:10px;justify-content:flex-end;">
+              <button type="button" class="btn btn-outline btn-sm" id="assignClassCancel">বাতিল</button>
+              <button type="submit" class="btn btn-primary btn-sm">সংরক্ষণ করুন</button>
+            </div>
+          </form>
+        `, () => {
+          document.getElementById("assignClassCancel").onclick = closeModal;
+          document.getElementById("assignClassForm").onsubmit = async (e) => {
+            e.preventDefault();
+            const chosenClassId = e.target.classId.value;
+            try {
+              if (!chosenClassId) {
+                await adminUpdateUserRoleAndStatus({
+                  targetUid: uid,
+                  institutionId: session.institutionId,
+                  assignedClassIds: [],
+                });
+                showToast("শ্রেণির দায়িত্ব সরানো হয়েছে।");
+              } else {
+                // ১. এই শ্রেণি আগে অন্য কোনো ইউজারের কাছে থাকলে তার থেকে সরিয়ে নেওয়া
+                const prevUsers = users.filter((u) => (u.uid || u.id) !== uid && Array.isArray(u.assignedClassIds) && u.assignedClassIds.includes(chosenClassId));
+                for (const pu of prevUsers) {
+                  const pUid = pu.uid || pu.id;
+                  const nextIds = pu.assignedClassIds.filter((x) => x !== chosenClassId);
+                  await adminUpdateUserRoleAndStatus({
+                    targetUid: pUid,
+                    institutionId: session.institutionId,
+                    assignedClassIds: nextIds,
+                  });
+                }
+                // ২. নির্বাচিত শিক্ষকের Firebase Claims ও users ডকুমেন্ট আপডেট
+                await adminUpdateUserRoleAndStatus({
+                  targetUid: uid,
+                  institutionId: session.institutionId,
+                  assignedClassIds: [chosenClassId],
+                });
+                // ৩. classes ও teachers কালেকশনেও ১-টু-১ সিঙ্ক (লিংকড প্রোফাইল থাকলে)
+                await assignSingleClassTeacher(session, chosenClassId, uid).catch(() => {});
+                const cLabel = classNameById.get(chosenClassId) || chosenClassId;
+                showToast(`"${userName}"-কে "${cLabel}" শ্রেণির দায়িত্ব দেওয়া হয়েছে!`);
+              }
+              closeModal();
+              renderAdminUsersView(container, session);
+            } catch (err) {
+              showToast(err.message || "দায়িত্ব পরিবর্তন ব্যর্থ হয়েছে।", "error");
+            }
+          };
+        });
       };
     });
 
