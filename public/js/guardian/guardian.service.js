@@ -166,6 +166,16 @@ export async function loadVerifiedChildren(session) {
   const verifiedIds = getVerifiedStudentIds(session);
   if (!verifiedIds.length) return [];
 
+  const DEMO_CLASS_FALLBACK = {
+    "01": "ইবতেদায়ী ১ম", "02": "ইবতেদায়ী ২য়", "03": "ইবতেদায়ী ৩য়", "04": "ইবতেদায়ী ৪র্থ", "05": "ইবতেদায়ী ৫ম",
+    "06": "মিযান", "07": "নাহবেমীর", "08": "হেদায়াতুন্নাহু", "09": "কাফিয়া", "10": "শরহে বেকায়া",
+    "11": "মেশকাত", "12": "দাওরায়ে হাদিস",
+    "13": "মক্তব কায়দা", "14": "মক্তব আমপারা", "15": "মক্তব নাজেরা", "16": "মক্তব মাসনুনাহ",
+    "17": "নাজেরা ১ম", "18": "নাজেরা ২য়", "19": "নাজেরা ৩য়",
+    "20": "হিফজ ১ম গ্রুপ", "21": "হিফজ ২য় গ্রুপ", "22": "হিফজ ৩য় গ্রুপ",
+    "23": "দাখিল ৬ষ্ঠ", "24": "দাখিল ৭ম", "25": "দাখিল ৮ম", "26": "দাখিল ৯ম",
+  };
+
   // Resolve classId (e.g. demo_class_default_madrasa_01) to Bengali class name
   const classNameById = new Map();
   try {
@@ -175,8 +185,33 @@ export async function loadVerifiedChildren(session) {
       if (label) classNameById.set(c.id, label);
     }
   } catch {
-    // Non-fatal: fallback to student's own className/classId
+    // Non-fatal: fallback to direct doc lookup or DEMO_CLASS_FALLBACK
   }
+
+  const resolveClassLabel = async (rawClassId, rawClassName) => {
+    const cid = String(rawClassId || "").trim();
+    const cname = String(rawClassName || "").trim();
+    if (cname && cname !== cid && !/^demo_class_/i.test(cname)) return cname;
+    if (cid && classNameById.has(cid)) return classNameById.get(cid);
+    if (cid) {
+      try {
+        const cSnap = await getDoc(doc(db, "classes", cid));
+        if (cSnap.exists()) {
+          const cd = cSnap.data();
+          const label = cd.name || cd.nameBn || cd.className || cd.title || "";
+          if (label) {
+            classNameById.set(cid, label);
+            return label;
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+      const m = cid.match(/^demo_class_.*_(\d{2})$/i);
+      if (m && DEMO_CLASS_FALLBACK[m[1]]) return DEMO_CLASS_FALLBACK[m[1]];
+    }
+    return cname || cid;
+  };
 
   const results = [];
   for (const sid of verifiedIds) {
@@ -184,12 +219,7 @@ export async function loadVerifiedChildren(session) {
     if (snap.exists()) {
       const data = snap.data();
       if (data.institutionId === instId && data.status !== "deleted") {
-        const rawClassId = String(data.classId || "").trim();
-        const resolvedClassName =
-          (data.className && data.className !== rawClassId ? data.className : "") ||
-          classNameById.get(rawClassId) ||
-          data.className ||
-          rawClassId;
+        const resolvedClassName = await resolveClassLabel(data.classId, data.className);
         results.push({
           id: snap.id,
           ...data,
