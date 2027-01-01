@@ -384,6 +384,39 @@ export async function createDemoDepartmentRoutines(session, department) {
 
 
 // ==================== ৩০ শিক্ষক • ২৬ ক্লাস • প্রতিটি ক্লাসে ১ জন শ্রেণি শিক্ষক • প্রতি ক্লাসে ৫ জন ডেমো ছাত্র ====================
+const REAL_TEACHERS_CATALOG = [
+  { name: "অধ্যাপক ডক্টর আব্দুল্লাহ ফারুক সালাফী", designation: "অধ্যক্ষ", phone: "01715-060540", department: "কিতাব" },
+  { name: "শাইখ আল-আমিন মাদানী", designation: "উপাধ্যক্ষ", phone: "01741-576665", department: "কিতাব" },
+  { name: "শাইখ মোস্তাফিজুর রহমান মাদানী", designation: "(খন্ডকালীন)", phone: "01707-599111", department: "কিতাব" },
+  { name: "শাইখ আব্দুল্লাহ শাহেদ মাদানী", designation: "সি: শিক্ষক", phone: "01643-842825", department: "কিতাব" },
+  { name: "শাইখ হাফিয নাসির উদ্দীন মাদানী", designation: "সি: শিক্ষক", phone: "01759-562746", department: "কিতাব" },
+  { name: "শাইখ মিজানুর রহমান মাদানী", designation: "সি: শিক্ষক", phone: "01303-841282", department: "কিতাব" },
+  { name: "শাইখ মাহবুবুর রহমান মাদানী", designation: "সি: শিক্ষক", phone: "01930-317267", department: "কিতাব" },
+  { name: "শাইখ আব্দুল্লাহ আল মামুন মাদানী", designation: "সি: শিক্ষক", phone: "01706-355576", department: "কিতাব" },
+  { name: "শাইখ নাজমুল ইসলাম মাদানী", designation: "সি: শিক্ষক", phone: "01758-122749", department: "কিতাব" },
+  { name: "শাইখ আব্দুল্লাহ রুফাইউল ইসলাম মাদানী", designation: "সি: শিক্ষক", phone: "01787-262155", department: "কিতাব" },
+  { name: "শাইখ হাফিয শামসুল হক শিবলী", designation: "সহ: শিক্ষক", phone: "01714-645094", department: "কিতাব" },
+  { name: "শাইখ আহসানুল্লাহ", designation: "সহ: শিক্ষক", phone: "01745-446827", department: "কিতাব" },
+  { name: "শাইখ শরিফুল ইসলাম", designation: "সহ: শিক্ষক", phone: "01917-192629", department: "কিতাব" },
+  { name: "শাইখ উসামা", designation: "সহ: শিক্ষক", phone: "01602-150740", department: "কিতাব" },
+  { name: "শাইখ রুহুল আমীন", designation: "সহ: শিক্ষক", phone: "01949-563735", department: "কিতাব" },
+  { name: "শাইখ আতাউল্লাহ", designation: "সহ: শিক্ষক", phone: "01854-079557", department: "কিতাব" },
+  { name: "জনাব খলিলুর রহমান", designation: "সহ: শিক্ষক", phone: "01705-597319", department: "কিতাব" },
+  { name: "জনাব মাহবুবুর রহমান", designation: "সহ: শিক্ষক (বিএসসি)", phone: "01642-587803", department: "কিতাব" },
+  { name: "জনাব সুবহান উদ্দিন", designation: "সহ: শিক্ষক", phone: "01685-951754", department: "কিতাব" },
+  { name: "জনাব রাকীব আলী", designation: "সহ: শিক্ষক", phone: "01793-977521", department: "কিতাব" },
+  { name: "জনাব হুমায়ুন কবির", designation: "সহ: শিক্ষক", phone: "01758-361696", department: "কিতাব" },
+  { name: "হাফিয আবু নাঈম", designation: "হিফয শিক্ষক", phone: "01956-473515", department: "হিফজ" },
+  { name: "হাফিয হযরত আলী", designation: "হিফয শিক্ষক", phone: "01796-989819", department: "হিফজ" },
+  { name: "হাফিয মোঃ সুলাইমান", designation: "হিফয শিক্ষক", phone: "01776-302061", department: "হিফজ" },
+  { name: "হাফিয দেলোয়ার হুসাইন", designation: "মক্তব প্রধান শিক্ষক", phone: "01621-471232", department: "মক্তব" },
+  { name: "হাফিয সাইফুল ইসলাম", designation: "মক্তব শিক্ষক", phone: "01638-816760", department: "মক্তব" },
+  { name: "হাফিয মোঃ আল-আমিন", designation: "মক্তব শিক্ষক", phone: "01893-755571", department: "মক্তব" },
+  { name: "শাইখ ক্বারী শহীদুল্লাহ", designation: "মক্তব শিক্ষক", phone: "01788-4425000", department: "মক্তব" },
+  { name: "হাফিয ক্বারী সিয়াম আহমেদ", designation: "মক্তব শিক্ষক", phone: "01789-008186", department: "মক্তব" },
+  { name: "হাফিয ক্বারী সুলাইমান", designation: "মক্তব শিক্ষক", phone: "01301-194068", department: "মক্তব" },
+];
+
 const DEMO_CLASS_CATALOG = [
   ["কিতাব", "ইবতেদায়ী ১ম"], ["কিতাব", "ইবতেদায়ী ২য়"], ["কিতাব", "ইবতেদায়ী ৩য়"], ["কিতাব", "ইবতেদায়ী ৪র্থ"], ["কিতাব", "ইবতেদায়ী ৫ম"],
   ["কিতাব", "মিযান"], ["কিতাব", "নাহবেমীর"], ["কিতাব", "হেদায়াতুন্নাহু"], ["কিতাব", "কাফিয়া"], ["কিতাব", "শরহে বেকায়া"],
@@ -412,19 +445,20 @@ export async function setup30Teachers26ClassesDemo(session) {
   const teacherIds = [];
   for (let i = 1; i <= 30; i++) {
     const pad = String(i).padStart(2, '0');
+    const info = REAL_TEACHERS_CATALOG[i - 1];
     const teacherId = `demo_teacher_${safeInst}_${pad}`;
     const assignedClassId = i <= 26 ? `demo_class_${safeInst}_${pad}` : null;
-    const dept = i <= 26 ? DEMO_CLASS_CATALOG[i - 1][0] : 'কিতাব';
+    const dept = info?.department || (i <= 26 ? DEMO_CLASS_CATALOG[i - 1][0] : 'কিতাব');
     const ref = doc(db, 'teachers', teacherId);
     const old = await getDoc(ref);
     await setDoc(ref, {
       institutionId: instId,
       teacherCode: `TCH-${pad}`,
-      name: `শিক্ষক ${pad}`,
-      designation: i <= 26 ? 'শ্রেণি শিক্ষক' : 'বিষয়ভিত্তিক শিক্ষক',
+      name: info?.name || `শিক্ষক ${pad}`,
+      designation: info?.designation || (i <= 26 ? 'শ্রেণি শিক্ষক' : 'বিষয়ভিত্তিক শিক্ষক'),
       qualification: 'দাওরায়ে হাদিস / ফাজিল',
       experience: `${(i % 8) + 2} বছর`,
-      phone: `017000000${pad}`,
+      phone: info?.phone || `017000000${pad}`,
       department: dept,
       assignedClassIds: assignedClassId ? [assignedClassId] : [],
       assignedSubjectIds: [],
