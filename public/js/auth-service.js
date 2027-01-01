@@ -186,6 +186,7 @@ export async function adminUpdateUserRoleAndStatus(payload) {
     if (payload.status) updates.status = payload.status;
     if (payload.role) updates.role = payload.role;
     if (Array.isArray(payload.linkedStudentIds)) updates.linkedStudentIds = payload.linkedStudentIds;
+    if (Array.isArray(payload.assignedClassIds)) updates.assignedClassIds = payload.assignedClassIds;
     await updateDoc(ref, updates);
     return { ok: true, mode: "firestore_fallback" };
   }
