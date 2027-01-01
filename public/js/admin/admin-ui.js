@@ -119,15 +119,32 @@ export async function renderAdminModuleView(container, modKey, session) {
     page: 1,
     pageSize: 10,
     teachersList: [],
+    classNameById: new Map(),
+    teacherNameById: new Map(),
   };
 
   async function loadAndDraw() {
     container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box">⏳ Firestore থেকে ডেটা লোড হচ্ছে...</div></div>`;
     try {
-      state.rows = await listModuleRecords(modDef.collection, session.institutionId, { includeArchived: true });
-      if (modKey === "classes") {
-        state.teachersList = await listModuleRecords("teachers", session.institutionId).catch(() => []);
-      }
+      const [rowsData, refClasses, refTeachers] = await Promise.all([
+        listModuleRecords(modDef.collection, session.institutionId, { includeArchived: true }),
+        modKey === "classes" ? Promise.resolve(null) : listModuleRecords("classes", session.institutionId).catch(() => []),
+        modKey === "teachers" ? Promise.resolve(null) : listModuleRecords("teachers", session.institutionId).catch(() => []),
+      ]);
+      state.rows = rowsData;
+      const clsList = refClasses || rowsData;
+      const tchList = refTeachers || rowsData;
+      state.teachersList = tchList;
+      state.classNameById = new Map(
+        clsList.map((c) => [c.id, `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`])
+      );
+      const tMap = new Map();
+      tchList.forEach((t) => {
+        const label = `${t.name || t.id}`;
+        if (t.id) tMap.set(t.id, label);
+        if (t.userUid) tMap.set(t.userUid, label);
+      });
+      state.teacherNameById = tMap;
       drawTable();
     } catch (err) {
       container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box error">ডেটা লোড ব্যর্থ: ${esc(err.message)}</div></div>`;
@@ -206,7 +223,21 @@ export async function renderAdminModuleView(container, modKey, session) {
                   .map(
                     (r) => `
                   <tr>
-                    ${cols.map((c) => `<td>${esc(formatCell(r[c]))}</td>`).join("")}
+                    ${cols.map((c) => {
+                      let displayVal = r[c];
+                      if (c === "classId" && displayVal) {
+                        displayVal = state.classNameById.get(displayVal) || displayVal;
+                      } else if ((c === "classTeacherId" || c === "teacherId") && displayVal) {
+                        displayVal = state.teacherNameById.get(displayVal) || displayVal;
+                      } else if (c === "personId" && modKey === "attendance") {
+                        if (r.personType === "teacher") {
+                          displayVal = r.teacherName || state.teacherNameById.get(displayVal) || displayVal;
+                        } else if (r.personType === "student") {
+                          displayVal = r.studentName || displayVal;
+                        }
+                      }
+                      return `<td>${esc(formatCell(displayVal))}</td>`;
+                    }).join("")}
                     <td class="action-cell">
                       <button type="button" class="btn btn-outline btn-sm" data-view="${esc(r.id)}">দেখুন</button>
                       <button type="button" class="btn btn-outline btn-sm" data-edit="${esc(r.id)}">এডিট</button>
@@ -329,7 +360,12 @@ export async function renderAdminModuleView(container, modKey, session) {
     if (!rec) return;
     const rows = Object.entries(rec)
       .filter(([k]) => !["createdAt", "updatedAt", "deletedAt"].includes(k))
-      .map(([k, v]) => `<tr><th style="width:36%">${esc(k)}</th><td>${esc(formatCell(v))}</td></tr>`)
+      .map(([k, v]) => {
+        let dv = v;
+        if (k === "classId" && dv) dv = state.classNameById.get(dv) ? `${state.classNameById.get(dv)} (${dv})` : dv;
+        else if ((k === "classTeacherId" || k === "teacherId") && dv) dv = state.teacherNameById.get(dv) ? `${state.teacherNameById.get(dv)} (${dv})` : dv;
+        return `<tr><th style="width:36%">${esc(k)}</th><td>${esc(formatCell(dv))}</td></tr>`;
+      })
       .join("");
     showModal(`প্রোফাইল বিবরণ — ${rec.name || rec.studentName || rec.title || rec.id}`, `
       <div class="table-wrap"><table><tbody>${rows}</tbody></table></div>
