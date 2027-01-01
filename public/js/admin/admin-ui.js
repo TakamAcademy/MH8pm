@@ -118,12 +118,16 @@ export async function renderAdminModuleView(container, modKey, session) {
     showArchived: false,
     page: 1,
     pageSize: 10,
+    teachersList: [],
   };
 
   async function loadAndDraw() {
     container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box">⏳ Firestore থেকে ডেটা লোড হচ্ছে...</div></div>`;
     try {
       state.rows = await listModuleRecords(modDef.collection, session.institutionId, { includeArchived: true });
+      if (modKey === "classes") {
+        state.teachersList = await listModuleRecords("teachers", session.institutionId).catch(() => []);
+      }
       drawTable();
     } catch (err) {
       container.innerHTML = `<div class="page-head"><div><h1>${esc(modDef.title)}</h1></div></div><div class="section-card"><div class="state-box error">ডেটা লোড ব্যর্থ: ${esc(err.message)}</div></div>`;
@@ -364,6 +368,17 @@ export async function renderAdminModuleView(container, modKey, session) {
         if (f.type === "file_image" || f.type === "file_doc") {
           return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="text" value="${esc(val)}" placeholder="URL অথবা নিচে ফাইল নির্বাচন করুন" /><input data-upload-for="${f.name}" type="file" accept="${f.type === "file_image" ? "image/*" : "image/*,application/pdf"}" style="margin-top:4px;" /></div>`;
         }
+        if (modKey === "classes" && f.name === "classTeacherId" && Array.isArray(state.teachersList) && state.teachersList.length > 0) {
+          const tOpts = [
+            `<option value="">— শ্রেণি শিক্ষক নির্বাচন করুন —</option>`,
+            ...state.teachersList.map((t) => {
+              const tVal = t.userUid || t.id;
+              const selected = (String(val) === String(t.id) || (t.userUid && String(val) === String(t.userUid))) ? "selected" : "";
+              return `<option value="${esc(tVal)}" ${selected}>${esc(t.name || t.id)} (${esc(t.designation || "শিক্ষক")})</option>`;
+            }),
+          ].join("");
+          return `<div class="form-group"><label>${esc(f.label)} (ড্রপডাউন)</label><select name="${f.name}" ${req}>${tOpts}</select></div>`;
+        }
         return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="${f.type}" value="${esc(val)}" ${req} /></div>`;
       })
       .join("");
@@ -402,7 +417,10 @@ export async function renderAdminModuleView(container, modKey, session) {
             }
           }
 
-          await saveModuleRecord(modDef, payload, session, isEdit ? editingRec.id : null);
+          const savedId = await saveModuleRecord(modDef, payload, session, isEdit ? editingRec.id : null);
+          if (modKey === "classes" && payload.classTeacherId && savedId) {
+            await assignSingleClassTeacher(session, savedId, payload.classTeacherId).catch(() => {});
+          }
           showToast(isEdit ? "তথ্য সফলভাবে আপডেট হয়েছে।" : "নতুন রেকর্ড সফলভাবে সংরক্ষিত হয়েছে।");
           closeModal();
           loadAndDraw();
@@ -448,7 +466,6 @@ export async function renderAdminUsersView(container, session) {
                 const uid = esc(u.uid || u.id || "");
                 const linked = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.join(", ") : "";
                 const assignedIds = Array.isArray(u.assignedClassIds) ? u.assignedClassIds.filter(Boolean) : [];
-                const assignedLabel = assignedIds.map((cid) => classNameById.get(cid) || cid).join(", ");
                 const curRole = u.role || "guardian";
                 return `
                 <tr>
@@ -459,7 +476,15 @@ export async function renderAdminUsersView(container, session) {
                       ${roleOptions.map((r) => `<option value="${r}" ${curRole === r ? "selected" : ""}>${r}</option>`).join("")}
                     </select>
                   </td>
-                  <td><small style="color:var(--emerald-900);font-weight:600;">${esc(assignedLabel || "—")}</small></td>
+                  <td>
+                    <select class="inline-class-sel" data-inline-class-select="${uid}" data-user-name="${esc(u.displayName || u.email || uid)}" style="padding:4px 6px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;max-width:170px;">
+                      <option value="">— অনির্ধারিত —</option>
+                      ${classes.map((c) => {
+                        const cLab = `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`;
+                        return `<option value="${esc(c.id)}" ${assignedIds[0] === c.id ? "selected" : ""}>${esc(cLab)}</option>`;
+                      }).join("")}
+                    </select>
+                  </td>
                   <td><small style="color:var(--text-muted);">${esc(linked || "—")}</small></td>
                   <td><span class="status-tag ${u.status === "pending" ? "warn" : u.status === "suspended" || u.status === "disabled" ? "danger" : ""}">${esc(u.status)}</span></td>
                   <td class="action-cell">
@@ -559,6 +584,46 @@ export async function renderAdminUsersView(container, session) {
       };
     });
 
+    async function applyClassAssignment(uid, userName, chosenClassId) {
+      if (!chosenClassId) {
+        await adminUpdateUserRoleAndStatus({
+          targetUid: uid,
+          institutionId: session.institutionId,
+          assignedClassIds: [],
+        });
+        showToast(`"${userName}"-এর শ্রেণির দায়িত্ব সরানো হয়েছে।`);
+      } else {
+        const prevUsers = users.filter((u) => (u.uid || u.id) !== uid && Array.isArray(u.assignedClassIds) && u.assignedClassIds.includes(chosenClassId));
+        for (const pu of prevUsers) {
+          const pUid = pu.uid || pu.id;
+          await adminUpdateUserRoleAndStatus({
+            targetUid: pUid,
+            institutionId: session.institutionId,
+            assignedClassIds: pu.assignedClassIds.filter((x) => x !== chosenClassId),
+          });
+        }
+        await adminUpdateUserRoleAndStatus({
+          targetUid: uid,
+          institutionId: session.institutionId,
+          assignedClassIds: [chosenClassId],
+        });
+        await assignSingleClassTeacher(session, chosenClassId, uid).catch(() => {});
+        const cLabel = classNameById.get(chosenClassId) || chosenClassId;
+        showToast(`"${userName}"-কে "${cLabel}" শ্রেণির দায়িত্ব দেওয়া হয়েছে!`);
+      }
+      renderAdminUsersView(container, session);
+    }
+
+    container.querySelectorAll("[data-inline-class-select]").forEach((sel) => {
+      sel.onchange = async () => {
+        try {
+          await applyClassAssignment(sel.dataset.inlineClassSelect, sel.dataset.userName || sel.dataset.inlineClassSelect, sel.value);
+        } catch (err) {
+          showToast(err.message || "দায়িত্ব পরিবর্তন ব্যর্থ হয়েছে।", "error");
+        }
+      };
+    });
+
     container.querySelectorAll("[data-assign-class]").forEach((b) => {
       b.onclick = () => {
         const uid = b.dataset.assignClass;
@@ -571,58 +636,27 @@ export async function renderAdminUsersView(container, session) {
             return `<option value="${esc(c.id)}" ${currentClass === c.id ? "selected" : ""}>${esc(label)}</option>`;
           }),
         ].join("");
-        openModal(`শ্রেণি শিক্ষক দায়িত্ব পরিবর্তন: ${userName}`, `
-          <form id="assignClassForm" class="form-grid">
-            <div class="form-group full">
+        showModal(`শ্রেণি শিক্ষক দায়িত্ব পরিবর্তন: ${userName}`, `
+          <form id="assignClassForm" class="modal-form-grid">
+            <div class="form-group" style="grid-column:1/-1;">
               <label>নির্ধারিত শ্রেণি (একজন শিক্ষকের জন্য ১টি শ্রেণি)</label>
               <select name="classId">${optionsHtml}</select>
               <small style="color:var(--text-muted);display:block;margin-top:6px;">
                 এই শ্রেণি অন্য কোনো শিক্ষকের কাছে থাকলে সেখান থেকে স্বয়ংক্রিয়ভাবে সরে গিয়ে নতুন শিক্ষকের নামে সেট হবে।
               </small>
             </div>
-            <div class="form-group full" style="display:flex;gap:10px;justify-content:flex-end;">
+            <div class="modal-form-actions">
               <button type="button" class="btn btn-outline btn-sm" id="assignClassCancel">বাতিল</button>
-              <button type="submit" class="btn btn-primary btn-sm">সংরক্ষণ করুন</button>
+              <button type="submit" class="btn btn-primary btn-sm" style="width:auto;">সংরক্ষণ করুন</button>
             </div>
           </form>
         `, () => {
           document.getElementById("assignClassCancel").onclick = closeModal;
           document.getElementById("assignClassForm").onsubmit = async (e) => {
             e.preventDefault();
-            const chosenClassId = e.target.classId.value;
             try {
-              if (!chosenClassId) {
-                await adminUpdateUserRoleAndStatus({
-                  targetUid: uid,
-                  institutionId: session.institutionId,
-                  assignedClassIds: [],
-                });
-                showToast("শ্রেণির দায়িত্ব সরানো হয়েছে।");
-              } else {
-                // ১. এই শ্রেণি আগে অন্য কোনো ইউজারের কাছে থাকলে তার থেকে সরিয়ে নেওয়া
-                const prevUsers = users.filter((u) => (u.uid || u.id) !== uid && Array.isArray(u.assignedClassIds) && u.assignedClassIds.includes(chosenClassId));
-                for (const pu of prevUsers) {
-                  const pUid = pu.uid || pu.id;
-                  const nextIds = pu.assignedClassIds.filter((x) => x !== chosenClassId);
-                  await adminUpdateUserRoleAndStatus({
-                    targetUid: pUid,
-                    institutionId: session.institutionId,
-                    assignedClassIds: nextIds,
-                  });
-                }
-                // ২. নির্বাচিত শিক্ষকের Firebase Claims ও users ডকুমেন্ট আপডেট
-                await adminUpdateUserRoleAndStatus({
-                  targetUid: uid,
-                  institutionId: session.institutionId,
-                  assignedClassIds: [chosenClassId],
-                });
-                // ৩. classes ও teachers কালেকশনেও ১-টু-১ সিঙ্ক (লিংকড প্রোফাইল থাকলে)
-                await assignSingleClassTeacher(session, chosenClassId, uid).catch(() => {});
-                const cLabel = classNameById.get(chosenClassId) || chosenClassId;
-                showToast(`"${userName}"-কে "${cLabel}" শ্রেণির দায়িত্ব দেওয়া হয়েছে!`);
-              }
+              await applyClassAssignment(uid, userName, e.target.classId.value);
               closeModal();
-              renderAdminUsersView(container, session);
             } catch (err) {
               showToast(err.message || "দায়িত্ব পরিবর্তন ব্যর্থ হয়েছে।", "error");
             }
