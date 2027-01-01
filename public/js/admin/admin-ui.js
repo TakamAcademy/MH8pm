@@ -531,11 +531,29 @@ export async function renderAdminModuleView(container, modKey, session) {
 export async function renderAdminUsersView(container, session) {
   container.innerHTML = `<div class="page-head"><div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা</h1></div></div><div class="section-card"><div class="state-box">⏳ ব্যবহারকারী তালিকা লোড হচ্ছে...</div></div>`;
   try {
-    const [users, classes] = await Promise.all([
+    const [users, classes, students] = await Promise.all([
       listModuleRecords("users", session.institutionId, { includeArchived: true }),
       listModuleRecords("classes", session.institutionId).catch(() => []),
+      listModuleRecords("students", session.institutionId).catch(() => []),
     ]);
     const classNameById = new Map(classes.map((c) => [c.id, `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`]));
+    const studentById = new Map(students.map((s) => [s.id, s]));
+    const formatStudentShort = (sid) => {
+      const s = studentById.get(sid);
+      if (!s) return sid;
+      const sName = s.name || s.fullNameBn || s.nameEn || s.fullNameEn || sid;
+      const sRoll = s.rollNo ?? s.roll ?? "";
+      return sRoll !== "" ? `${sName} (রোল: ${sRoll})` : sName;
+    };
+    const sortedStudents = [...students].sort((a, b) => {
+      const ca = String(classNameById.get(a.classId) || a.classId || "");
+      const cb = String(classNameById.get(b.classId) || b.classId || "");
+      if (ca !== cb) return ca.localeCompare(cb, "bn");
+      const ra = Number(a.rollNo ?? a.roll ?? 999999);
+      const rb = Number(b.rollNo ?? b.roll ?? 999999);
+      if (ra !== rb) return ra - rb;
+      return String(a.name || a.fullNameBn || "").localeCompare(String(b.name || b.fullNameBn || ""), "bn");
+    });
     const canAssignPrivilegedRoles = ["developer", "super_admin"].includes(session.role);
     const roleOptions = [...new Set([
       ...(canAssignPrivilegedRoles ? ["developer", "president", "secretary", "treasurer"] : []),
@@ -554,7 +572,11 @@ export async function renderAdminUsersView(container, session) {
             <tbody>
               ${users.map((u) => {
                 const uid = esc(u.uid || u.id || "");
-                const linked = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.join(", ") : "";
+                const linkedIds = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.filter(Boolean) : [];
+                const linked = linkedIds.join(", ");
+                const linkedDisplay = linkedIds.length
+                  ? linkedIds.map((sid) => formatStudentShort(sid)).join(", ")
+                  : "—";
                 const assignedIds = Array.isArray(u.assignedClassIds) ? u.assignedClassIds.filter(Boolean) : [];
                 const curRole = u.role || "guardian";
                 return `
@@ -575,13 +597,16 @@ export async function renderAdminUsersView(container, session) {
                       }).join("")}
                     </select>
                   </td>
-                  <td><small style="color:var(--text-muted);">${esc(linked || "—")}</small></td>
+                  <td>
+                    <small style="color:${linkedIds.length ? "var(--text)" : "var(--text-muted)"};font-weight:${linkedIds.length ? "500" : "400"};">${esc(linkedDisplay)}</small>
+                    ${linkedIds.length ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">মোট: ${toBnNumber(linkedIds.length)} জন</div>` : ""}
+                  </td>
                   <td><span class="status-tag ${u.status === "pending" ? "warn" : u.status === "suspended" || u.status === "disabled" ? "danger" : ""}">${esc(u.status)}</span></td>
                   <td class="action-cell">
                     ${u.status === "pending" ? `<button type="button" class="btn btn-primary btn-sm" style="width:auto;" data-approve="${uid}" data-role="${esc(curRole)}">অনুমোদন দিন</button>` : ""}
                     <button type="button" class="btn btn-outline btn-sm" data-save-role="${uid}">Role সেভ</button>
                     <button type="button" class="btn btn-outline btn-sm" data-assign-class="${uid}" data-current-class="${esc(assignedIds[0] || "")}" data-user-name="${esc(u.displayName || u.email || uid)}">শ্রেণি ID</button>
-                    <button type="button" class="btn btn-outline btn-sm" data-link-students="${uid}" data-current-linked="${esc(linked)}">সন্তান ID</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-link-students="${uid}" data-current-linked="${esc(linked)}" data-user-name="${esc(u.displayName || u.email || uid)}">সন্তান লিংক</button>
                     <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="active">Active</button>
                     <button type="button" class="btn btn-outline btn-sm" data-status="${uid}" data-next="suspended">Suspend</button>
                     <button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" data-status="${uid}" data-next="disabled">Disable</button>
@@ -756,23 +781,173 @@ export async function renderAdminUsersView(container, session) {
     });
 
     container.querySelectorAll("[data-link-students]").forEach((b) => {
-      b.onclick = async () => {
+      b.onclick = () => {
         const uid = b.dataset.linkStudents;
-        const cur = b.dataset.currentLinked || "";
-        const val = prompt("ছাত্রের Document ID লিখুন (একাধিক হলে কমা দিয়ে দিন):", cur);
-        if (val === null) return;
-        const ids = val.split(",").map((x) => x.trim()).filter(Boolean);
-        try {
-          await adminUpdateUserRoleAndStatus({
-            targetUid: uid,
-            institutionId: session.institutionId,
-            linkedStudentIds: ids,
-          });
-          showToast("যুক্ত সন্তানের ID আপডেট হয়েছে।");
-          renderAdminUsersView(container, session);
-        } catch (err) {
-          showToast(err.message, "error");
-        }
+        const userName = b.dataset.userName || uid;
+        const initialIds = (b.dataset.currentLinked || "")
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const selectedIds = new Set(initialIds);
+        const knownIds = new Set(sortedStudents.map((s) => s.id));
+        const unknownLegacyIds = initialIds.filter((id) => !knownIds.has(id));
+
+        const classFilterOptions = [
+          `<option value="">সব শ্রেণি (${toBnNumber(sortedStudents.length)})</option>`,
+          ...classes.map((c) => {
+            const label = `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`;
+            return `<option value="${esc(c.id)}">${esc(label)}</option>`;
+          }),
+        ].join("");
+
+        showModal(`সন্তান / শিক্ষার্থী লিংক: ${userName}`, `
+          <form id="linkStudentsForm" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:grid;grid-template-columns:1fr 180px;gap:8px;align-items:center;">
+              <input type="search" id="linkStudentSearch" placeholder="নাম, রোল, শিক্ষার্থী ID, পিতার নাম বা মোবাইল খুঁজুন..." style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:0.86rem;width:100%;" />
+              <select id="linkStudentClassFilter" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:0.86rem;width:100%;">
+                ${classFilterOptions}
+              </select>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:var(--text-muted);flex-wrap:wrap;gap:6px;">
+              <span id="linkStudentCount">নির্বাচিত: <strong>${toBnNumber(selectedIds.size)}</strong> জন</span>
+              <span>চেকবক্সে টিক দিয়ে এক বা একাধিক সন্তান যুক্ত করুন (Spark-ready)</span>
+            </div>
+            <div id="linkStudentList" style="max-height:320px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:4px;background:var(--bg-soft, #f8faf9);"></div>
+            ${unknownLegacyIds.length ? `
+              <div style="font-size:0.78rem;background:#fef7e0;color:#8a5300;padding:8px 10px;border-radius:8px;border:1px solid #f2dfb3;">
+                পূর্বের অজানা/আর্কাইভড ID পাওয়া গেছে (${toBnNumber(unknownLegacyIds.length)}টি): <code>${esc(unknownLegacyIds.join(", "))}</code> — সংরক্ষণের সময় এগুলো অপরিবর্তিত থাকবে।
+              </div>
+            ` : ""}
+            <div class="modal-form-actions" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button type="button" class="btn btn-outline btn-sm" id="linkStudentsClear" style="width:auto;">সব আনচেক</button>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn btn-outline btn-sm" id="linkStudentsCancel" style="width:auto;">বাতিল</button>
+                <button type="submit" class="btn btn-primary btn-sm" id="linkStudentsSaveBtn" style="width:auto;">সংরক্ষণ করুন</button>
+              </div>
+            </div>
+          </form>
+        `, () => {
+          const searchEl = document.getElementById("linkStudentSearch");
+          const classEl = document.getElementById("linkStudentClassFilter");
+          const listEl = document.getElementById("linkStudentList");
+          const countEl = document.getElementById("linkStudentCount");
+          const clearBtn = document.getElementById("linkStudentsClear");
+          const cancelBtn = document.getElementById("linkStudentsCancel");
+          const saveBtn = document.getElementById("linkStudentsSaveBtn");
+          const formEl = document.getElementById("linkStudentsForm");
+
+          const updateCount = () => {
+            if (countEl) {
+              countEl.innerHTML = `নির্বাচিত: <strong>${toBnNumber(selectedIds.size)}</strong> জন`;
+            }
+          };
+
+          const renderList = () => {
+            const term = String(searchEl?.value || "").trim().toLowerCase();
+            const chosenClass = String(classEl?.value || "").trim();
+            const filtered = sortedStudents.filter((s) => {
+              if (chosenClass && String(s.classId || "") !== chosenClass) return false;
+              if (!term) return true;
+              const classLabel = classNameById.get(s.classId) || s.className || s.classId || "";
+              const haystack = [
+                s.id,
+                s.studentCode,
+                s.studentId,
+                s.admissionNo,
+                s.name,
+                s.fullNameBn,
+                s.nameEn,
+                s.fullNameEn,
+                s.fatherName,
+                s.guardianPhone,
+                s.rollNo,
+                s.roll,
+                s.department,
+                classLabel,
+              ].map((x) => String(x ?? "").toLowerCase()).join(" ");
+              return haystack.includes(term);
+            });
+
+            if (!sortedStudents.length) {
+              listEl.innerHTML = `<div class="state-box" style="padding:18px;text-align:center;">কোনো শিক্ষার্থী পাওয়া যায়নি। প্রথমে <strong>শিক্ষার্থী ব্যবস্থাপনা</strong> থেকে শিক্ষার্থী যোগ করুন।</div>`;
+              return;
+            }
+            if (!filtered.length) {
+              listEl.innerHTML = `<div class="state-box" style="padding:18px;text-align:center;">সার্চ/ফিল্টারের সাথে কোনো শিক্ষার্থী মেলেনি।</div>`;
+              return;
+            }
+
+            listEl.innerHTML = filtered.map((s) => {
+              const sName = s.name || s.fullNameBn || s.nameEn || s.fullNameEn || s.id;
+              const sRoll = s.rollNo ?? s.roll ?? "";
+              const sCode = s.studentCode || s.studentId || s.admissionNo || "";
+              const cLabel = classNameById.get(s.classId) || s.className || s.classId || "শ্রেণি অনির্ধারিত";
+              const checked = selectedIds.has(s.id);
+              const metaParts = [
+                cLabel,
+                sRoll !== "" ? `রোল: ${sRoll}` : "",
+                sCode ? `ID: ${sCode}` : "",
+                s.fatherName ? `পিতা: ${s.fatherName}` : "",
+                s.guardianPhone ? `মোবাইল: ${s.guardianPhone}` : "",
+              ].filter(Boolean).join(" • ");
+              return `
+                <label style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid ${checked ? "var(--primary, #0b6e4f)" : "var(--border, #dce3df)"};background:${checked ? "#edf7f2" : "#fff"};cursor:pointer;transition:background .15s;">
+                  <input type="checkbox" data-student-chk="${esc(s.id)}" ${checked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;accent-color:var(--primary, #0b6e4f);" />
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:600;font-size:0.9rem;color:var(--text, #163026);">${esc(sName)}</div>
+                    <div style="font-size:0.78rem;color:var(--text-muted, #556f63);margin-top:2px;word-break:break-word;">${esc(metaParts)}</div>
+                  </div>
+                </label>
+              `;
+            }).join("");
+
+            listEl.querySelectorAll("input[data-student-chk]").forEach((chk) => {
+              chk.addEventListener("change", () => {
+                const sid = chk.dataset.studentChk;
+                if (chk.checked) selectedIds.add(sid);
+                else selectedIds.delete(sid);
+                const label = chk.closest("label");
+                if (label) {
+                  label.style.borderColor = chk.checked ? "var(--primary, #0b6e4f)" : "var(--border, #dce3df)";
+                  label.style.background = chk.checked ? "#edf7f2" : "#fff";
+                }
+                updateCount();
+              });
+            });
+          };
+
+          renderList();
+          updateCount();
+
+          searchEl?.addEventListener("input", renderList);
+          classEl?.addEventListener("change", renderList);
+          cancelBtn.onclick = closeModal;
+          clearBtn.onclick = () => {
+            selectedIds.clear();
+            renderList();
+            updateCount();
+          };
+          formEl.onsubmit = async (e) => {
+            e.preventDefault();
+            saveBtn.disabled = true;
+            saveBtn.textContent = "সংরক্ষণ হচ্ছে...";
+            try {
+              const ids = [...selectedIds];
+              await adminUpdateUserRoleAndStatus({
+                targetUid: uid,
+                institutionId: session.institutionId,
+                linkedStudentIds: ids,
+              });
+              showToast(`"${userName}"-এর সাথে ${toBnNumber(ids.length)} জন শিক্ষার্থী লিংক করা হয়েছে!`);
+              closeModal();
+              renderAdminUsersView(container, session);
+            } catch (err) {
+              showToast(err.message || "সন্তান লিংক আপডেট করা যায়নি।", "error");
+              saveBtn.disabled = false;
+              saveBtn.textContent = "সংরক্ষণ করুন";
+            }
+          };
+        });
       };
     });
 

@@ -11,12 +11,12 @@ import {
   updateDoc,
   query,
   where,
-  arrayUnion,
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { initFirebase } from "../firebase-init.js";
 import { logAuditEvent } from "../audit-service.js";
 import { showToast } from "./admin-ui.js";
+import { adminUpdateUserRoleAndStatus } from "../auth-service.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -148,10 +148,16 @@ export async function renderGuardianRequestsView(container, session) {
             return;
           }
 
-          await updateDoc(doc(db, "users", requesterUid), {
-            linkedStudentIds: arrayUnion(matchedStudentId),
-            updatedAt: serverTimestamp(),
-            updatedBy: session.uid,
+          const userSnap = await getDoc(doc(db, "users", requesterUid));
+          const existingLinked = userSnap.exists() && Array.isArray(userSnap.data().linkedStudentIds)
+            ? userSnap.data().linkedStudentIds
+            : [];
+          const nextLinkedIds = [...new Set([...existingLinked, matchedStudentId])];
+
+          await adminUpdateUserRoleAndStatus({
+            targetUid: requesterUid,
+            institutionId,
+            linkedStudentIds: nextLinkedIds,
           });
 
           await updateDoc(doc(db, "workflows", reqId), {
@@ -171,7 +177,7 @@ export async function renderGuardianRequestsView(container, session) {
             entityCollection: "workflows",
             entityId: reqId,
             summary: `Approved link: guardian ${requesterUid} -> student ${matchedStudentId}`,
-          });
+          }).catch(() => {});
 
           showToast("আবেদন অনুমোদিত হয়েছে এবং সন্তান যুক্ত করা হয়েছে!");
         } else {
@@ -191,7 +197,7 @@ export async function renderGuardianRequestsView(container, session) {
             entityCollection: "workflows",
             entityId: reqId,
             summary: `Rejected link request for ${studentCode} by ${requesterUid}`,
-          });
+          }).catch(() => {});
 
           showToast("আবেদন বাতিল করা হয়েছে।");
         }
