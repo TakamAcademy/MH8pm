@@ -605,6 +605,8 @@ async function navigateTo(itemId) {
     renderPanelConnections(content, state.panelKey);
   } else if (state.panelKey === "developer" && item?.adminSpecial === "developer") {
     await renderDeveloperBuilderView(content, state.session);
+  } else if (state.panelKey === "developer" && item?.adminSpecial === "guardian_requests") {
+    await renderGuardianRequestsView(content, state.session);
   } else if (state.panelKey === "developer" && item?.adminSpecial === "users") {
     await renderAdminUsersView(content, state.session);
   } else if (state.panelKey === "developer" && item?.adminSpecial === "reports") {

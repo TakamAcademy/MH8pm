@@ -22,6 +22,7 @@ export const PANEL_NAVIGATION = Object.freeze({
     { id: "panel_connections", label: "মডিউল ও প্যানেল সংযোগ", icon: "🔗", panelSpecial: "connections" },
     { id: "governance_finance", label: "আর্থিক ও কমিটি ব্যবস্থাপনা", icon: "🏛️", governanceFinance: true },
     { id: "developer_builder", label: "সিস্টেম ও প্যানেল নিয়ন্ত্রণ", icon: "⚙️", adminSpecial: "developer" },
+    { id: "developer_guardian_requests", label: "অভিভাবকের আবেদন", icon: "👨‍👩‍👦", adminSpecial: "guardian_requests" },
     { id: "developer_users", label: "সকল অ্যাকাউন্ট ও রোল নিয়ন্ত্রণ", icon: "👥", adminSpecial: "users" },
     { id: "developer_reports", label: "সিস্টেম রিপোর্ট", icon: "📈", adminSpecial: "reports" },
     { id: "developer_audit", label: "অডিট লগ", icon: "🛡️", collection: "audit_logs" },
