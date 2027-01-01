@@ -65,7 +65,7 @@ function renderChildSwitcher(container, session, key) {
   const opts = guardianState.children
     .map(
       (c) =>
-        `<option value="${esc(c.id)}" ${c.id === guardianState.activeStudentId ? "selected" : ""}>${esc(c.nameBn || c.nameEn || c.id)} (${esc(c.className || c.classId || "-")}${c.roll ? ` • রোল ${esc(c.roll)}` : ""})</option>`
+        `<option value="${esc(c.id)}" ${c.id === guardianState.activeStudentId ? "selected" : ""}>${esc(c.name || c.nameBn || c.fullNameBn || c.nameEn || c.fullNameEn || c.id)} (${esc(c.className || c.classId || "-")}${(c.rollNo ?? c.roll) ? ` • রোল ${esc(c.rollNo ?? c.roll)}` : ""})</option>`
     )
     .join("");
   return `
@@ -261,8 +261,8 @@ async function viewChildren(container, session, children, child, switcher) {
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin-bottom:18px;">
       ${children.map((c) => `
         <div style="background:#fff;border:1px solid ${c.id === child?.id ? "#0b6e4f" : "#e1ebe5"};border-radius:10px;padding:14px;">
-          <div style="font-size:16px;font-weight:700;color:#0b6e4f;">${esc(c.nameBn || c.nameEn || c.id)}</div>
-          <div style="font-size:12px;color:#556f63;margin:4px 0;">ID: ${esc(c.studentCode || c.id)} | রোল: ${esc(c.roll || "-")}</div>
+          <div style="font-size:16px;font-weight:700;color:#0b6e4f;">${esc(c.name || c.nameBn || c.fullNameBn || c.nameEn || c.fullNameEn || c.id)}</div>
+          <div style="font-size:12px;color:#556f63;margin:4px 0;">ID: ${esc(c.studentCode || c.id)} | রোল: ${esc(c.rollNo ?? c.roll ?? "-")}</div>
           <div style="font-size:13px;">শ্রেণি: ${esc(c.className || c.classId || "-")} • শাখা: ${esc(c.section || "-")}</div>
           <div style="font-size:13px;">বিভাগ: ${esc(c.department || "-")} • ধরন: ${c.isResidential ? "আবাসিক" : "অনাবাসিক"}</div>
           <div style="font-size:12px;color:#476357;margin-top:4px;">ভর্তি তারিখ: ${esc(c.admissionDate || "-")} | জন্মতারিখ: ${esc(c.dob || "-")}</div>
@@ -480,7 +480,7 @@ async function viewFees(container, session, child, switcher) {
   container.querySelectorAll("[data-pay-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const p = payments[Number(btn.dataset.payIdx)];
-      printMoneyReceipt({ payment: p, studentName: child.nameBn || child.nameEn || child.id, classId: child.className || child.classId || "", remainingDue: totals.due, receiverName: "হিসাব বিভাগ" });
+      printMoneyReceipt({ payment: p, studentName: child.name || child.nameBn || child.fullNameBn || child.nameEn || child.fullNameEn || child.id, classId: child.className || child.classId || "", remainingDue: totals.due, receiverName: "হিসাব বিভাগ" });
     });
   });
 }
@@ -573,7 +573,7 @@ async function viewLeave(container, session, child, switcher) {
     try {
       await submitLeaveApplication(session, {
         studentId: child.id,
-        studentName: child.nameBn || child.nameEn || "",
+        studentName: child.name || child.nameBn || child.fullNameBn || child.nameEn || child.fullNameEn || "",
         isResidential: Boolean(child.isResidential),
         leaveType: fd.get("leaveType"),
         startDate: fd.get("startDate"),
@@ -648,7 +648,7 @@ async function viewCommunication(container, session, children) {
         </select>
         <select name="studentId" style="padding:8px;border:1px solid #cbd5cf;border-radius:6px;">
           <option value="">সাধারণ (সন্তান ঐচ্ছিক)</option>
-          ${children.map((c) => `<option value="${esc(c.id)}">${esc(c.nameBn || c.nameEn || c.id)}</option>`).join("")}
+          ${children.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.nameBn || c.fullNameBn || c.nameEn || c.fullNameEn || c.id)}</option>`).join("")}
         </select>
       </div>
       <input name="subject" required placeholder="বিষয়" style="padding:8px;border:1px solid #cbd5cf;border-radius:6px;" />
@@ -685,7 +685,7 @@ async function viewReports(container, session, child, switcher) {
     container.innerHTML = `<h2 style="color:#0b6e4f;margin-top:0;">রিপোর্ট ও ডাউনলোড</h2>${noChildBlock()}`;
     return;
   }
-  const childLabel = `${child.nameBn || child.nameEn || child.id} (${child.className || child.classId || "-"})`;
+  const childLabel = `${child.name || child.nameBn || child.fullNameBn || child.nameEn || child.fullNameEn || child.id} (${child.className || child.classId || "-"})`;
   container.innerHTML = `
     <h2 style="color:#0b6e4f;margin-top:0;">রিপোর্ট ও PDF ডাউনলোড</h2>
     ${switcher}
@@ -703,7 +703,7 @@ async function viewReports(container, session, child, switcher) {
   container.querySelector("#repProfile").addEventListener("click", () => {
     printHtmlReport("শিক্ষার্থীর প্রোফাইল", childLabel, `
       <div class="meta">
-        <div><strong>নাম:</strong> ${esc(child.nameBn || child.nameEn || "-")}</div>
+        <div><strong>নাম:</strong> ${esc(child.name || child.nameBn || child.fullNameBn || child.nameEn || child.fullNameEn || "-")}</div>
         <div><strong>ID:</strong> ${esc(child.studentCode || child.id)}</div>
         <div><strong>শ্রেণি:</strong> ${esc(child.className || child.classId || "-")}</div>
         <div><strong>রোল:</strong> ${esc(child.roll || "-")}</div>

@@ -166,13 +166,35 @@ export async function loadVerifiedChildren(session) {
   const verifiedIds = getVerifiedStudentIds(session);
   if (!verifiedIds.length) return [];
 
+  // Resolve classId (e.g. demo_class_default_madrasa_01) to Bengali class name
+  const classNameById = new Map();
+  try {
+    const classRows = await fetchByInstitution("classes", instId);
+    for (const c of classRows) {
+      const label = c.name || c.nameBn || c.className || c.title || "";
+      if (label) classNameById.set(c.id, label);
+    }
+  } catch {
+    // Non-fatal: fallback to student's own className/classId
+  }
+
   const results = [];
   for (const sid of verifiedIds) {
     const snap = await getDoc(doc(db, "students", sid));
     if (snap.exists()) {
       const data = snap.data();
       if (data.institutionId === instId && data.status !== "deleted") {
-        results.push({ id: snap.id, ...data });
+        const rawClassId = String(data.classId || "").trim();
+        const resolvedClassName =
+          (data.className && data.className !== rawClassId ? data.className : "") ||
+          classNameById.get(rawClassId) ||
+          data.className ||
+          rawClassId;
+        results.push({
+          id: snap.id,
+          ...data,
+          className: resolvedClassName || data.className || "",
+        });
       }
     }
   }
