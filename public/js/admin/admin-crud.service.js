@@ -26,6 +26,7 @@ import {
 import { initFirebase } from "../firebase-init.js";
 import { logAuditEvent } from "../audit-service.js";
 import { clearDashboardCache } from "../dashboard-service.js";
+import { isDemoRecord, resolveClassDisplayName } from "../class-label.js";
 
 export async function listModuleRecords(collectionName, institutionId, { includeArchived = false, maxRows = 500 } = {}) {
   const { db } = initFirebase();
@@ -268,7 +269,7 @@ export function printReportHtml(title, headers, rows) {
   w.document.close();
 }
 
-export function printStudentIdCard(student, instName = "মাদ্রাসা ম্যানেজমেন্ট ERP") {
+export function printStudentIdCard(student, instName = "মাদ্রাসা ম্যানেজমেন্ট ERP", classLabel = "") {
   const w = window.open("", "_blank", "width=460,height=600");
   if (!w) return;
   w.document.write(`<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><title>ID Card - ${student.name || ""}</title>
@@ -288,7 +289,7 @@ export function printStudentIdCard(student, instName = "মাদ্রাসা
         ${student.photoUrl ? `<img class="avatar" src="${student.photoUrl}" alt="Photo">` : `<div class="avatar" style="line-height:84px;font-size:32px;">👤</div>`}
         <div style="font-size:17px;font-weight:700;color:#064e3b;">${student.name || ""}</div>
         <div class="row">ID: <strong>${student.studentCode || student.id}</strong></div>
-        <div class="row">শ্রেণি: ${student.classId || ""} | রোল: ${student.rollNo || ""}</div>
+        <div class="row">শ্রেণি: ${classLabel || resolveClassDisplayName(student.classId, student.className)} | রোল: ${student.rollNo || ""}</div>
         <div class="row">পিতা: ${student.fatherName || ""}</div>
         <div class="row">অভিভাবক মোবাইল: ${student.guardianPhone || ""}</div>
       </div>
@@ -296,7 +297,7 @@ export function printStudentIdCard(student, instName = "মাদ্রাসা
   w.document.close();
 }
 
-export function printMarksheetHtml(result, instName = "মাদ্রাসা ম্যানেজমেন্ট ERP") {
+export function printMarksheetHtml(result, instName = "মাদ্রাসা ম্যানেজমেন্ট ERP", classLabel = "") {
   const w = window.open("", "_blank", "width=760,height=680");
   if (!w) return;
   w.document.write(`<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><title>Marksheet</title>
@@ -313,7 +314,7 @@ export function printMarksheetHtml(result, instName = "মাদ্রাসা 
     <button onclick="window.print()" style="margin-bottom:10px;padding:6px 12px;">মার্কশিট প্রিন্ট / PDF</button>
     <div class="box">
       <h2>${instName}</h2><div class="sub">শিক্ষার্থীর একাডেমিক মার্কশিট</div>
-      <p><strong>নাম:</strong> ${result.studentName || ""} &nbsp;|&nbsp; <strong>শ্রেণি:</strong> ${result.classId || ""} &nbsp;|&nbsp; <strong>পরীক্ষা:</strong> ${result.examId || ""}</p>
+      <p><strong>নাম:</strong> ${result.studentName || ""} &nbsp;|&nbsp; <strong>শ্রেণি:</strong> ${classLabel || resolveClassDisplayName(result.classId, result.className)} &nbsp;|&nbsp; <strong>পরীক্ষা:</strong> ${result.examId || ""}</p>
       <table>
         <thead><tr><th>মোট নম্বর</th><th>গড়</th><th>GPA</th><th>গ্রেড</th><th>মেধাক্রম</th><th>অবস্থা</th></tr></thead>
         <tbody><tr><td>${result.totalMarks ?? ""}</td><td>${result.average ?? ""}</td><td>${result.gpa ?? ""}</td><td>${result.grade ?? ""}</td><td>${result.meritRank ?? ""}</td><td>${result.passStatus ?? ""}</td></tr></tbody>
@@ -373,6 +374,43 @@ export async function archiveAllDemoStudents(session) {
   });
   clearDashboardCache();
   return { archived, total: demos.length };
+}
+
+// সকল মডিউল (ছাত্র, শ্রেণি, শিক্ষক, রুটিন) থেকে ডেমো ডেটা এক ক্লিকে আর্কাইভ (Soft Delete)
+export async function archiveAllDemoData(session, targetCollections = ['students', 'classes', 'teachers', 'routines']) {
+  if (!['developer', 'super_admin', 'admin'].includes(session.role)) {
+    throw new Error('এই কাজের অনুমতি নেই।');
+  }
+  const { db } = initFirebase();
+  const counts = {};
+  let totalArchived = 0;
+  for (const colName of targetCollections) {
+    const rows = await listModuleRecords(colName, session.institutionId, { includeArchived: false, maxRows: 2000 }).catch(() => []);
+    const demos = rows.filter((r) => isDemoRecord(r));
+    let archived = 0;
+    for (const r of demos) {
+      await updateDoc(doc(db, colName, r.id), {
+        isDeleted: true,
+        status: 'archived',
+        updatedBy: session.uid,
+        updatedAt: serverTimestamp(),
+      });
+      archived++;
+    }
+    counts[colName] = archived;
+    totalArchived += archived;
+  }
+  await logAuditEvent({
+    institutionId: session.institutionId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: 'ARCHIVE_ALL_DEMO_DATA',
+    entityCollection: 'system',
+    entityId: 'demo_cleanup_all',
+    summary: `Archived ${totalArchived} demo records: ${JSON.stringify(counts)}`,
+  });
+  clearDashboardCache();
+  return { totalArchived, counts };
 }
 
 export async function createDemoDepartmentRoutines(session, department) {
@@ -545,6 +583,87 @@ export async function setup30Teachers26ClassesDemo(session) {
   return { teachersTotal: 30, classesTotal: 26, teachersCreated, classesCreated, studentsCreated };
 }
 
+// লগইন অ্যাকাউন্ট (users.uid)-কে আসল শিক্ষক প্রোফাইল (teachers.id)-এর সাথে ১-টু-১ লিংক
+export async function linkUserToTeacherProfile(session, uid, teacherDocId) {
+  if (!['developer', 'super_admin', 'admin'].includes(session.role)) {
+    throw new Error('এই কাজের অনুমতি নেই।');
+  }
+  const { db } = initFirebase();
+  const instId = session.institutionId;
+  const [teachers, classes] = await Promise.all([
+    listModuleRecords('teachers', instId),
+    listModuleRecords('classes', instId),
+  ]);
+
+  // আগের কোনো শিক্ষক প্রোফাইল এই uid-তে লিংক করা থাকলে তা সরানো (১ লগইন ↔ ১ শিক্ষক)
+  for (const t of teachers) {
+    if (t.userUid === uid && t.id !== teacherDocId) {
+      await setDoc(doc(db, 'teachers', t.id), {
+        userUid: '',
+        updatedBy: session.uid,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    }
+  }
+
+  if (!teacherDocId) {
+    await logAuditEvent({
+      institutionId: instId,
+      actorUid: session.uid,
+      actorRole: session.role,
+      action: 'UNLINK_USER_TEACHER_PROFILE',
+      entityCollection: 'teachers',
+      entityId: uid,
+      summary: `Unlinked login user ${uid} from teacher profile`,
+    });
+    clearDashboardCache();
+    return { unlinked: true, assignedClassIds: [] };
+  }
+
+  const targetTeacher = teachers.find((t) => t.id === teacherDocId);
+  if (!targetTeacher) throw new Error('শিক্ষক প্রোফাইল পাওয়া যায়নি।');
+
+  // অন্য কোনো লগইন অ্যাকাউন্ট ইতিমধ্যে এই শিক্ষককে লিংক করে রেখে থাকলে তা আপডেট/ওভাররাইট হবে
+  await setDoc(doc(db, 'teachers', targetTeacher.id), {
+    userUid: uid,
+    updatedBy: session.uid,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+
+  // শিক্ষকের সাথে আগে থেকেই কোনো ক্লাস যুক্ত থাকলে তা ধরে রেখে ক্লাস ডকুমেন্টেও uid সিঙ্ক করা
+  const teacherClasses = Array.isArray(targetTeacher.assignedClassIds)
+    ? targetTeacher.assignedClassIds.filter(Boolean)
+    : [];
+  const matchedByField = classes
+    .filter((c) => c.classTeacherId === targetTeacher.id || c.classTeacherId === uid)
+    .map((c) => c.id);
+  const assignedClassIds = [...new Set([...teacherClasses, ...matchedByField])];
+
+  for (const cid of assignedClassIds) {
+    await setDoc(doc(db, 'classes', cid), {
+      classTeacherId: uid,
+      updatedBy: session.uid,
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+  }
+
+  await logAuditEvent({
+    institutionId: instId,
+    actorUid: session.uid,
+    actorRole: session.role,
+    action: 'LINK_USER_TEACHER_PROFILE',
+    entityCollection: 'teachers',
+    entityId: targetTeacher.id,
+    summary: `Linked user ${uid} to teacher ${targetTeacher.name || targetTeacher.id}`,
+  });
+  clearDashboardCache();
+  return {
+    teacherId: targetTeacher.id,
+    teacherName: targetTeacher.name || targetTeacher.id,
+    assignedClassIds,
+  };
+}
+
 export async function assignSingleClassTeacher(session, classId, teacherId) {
   if (!['developer', 'super_admin', 'admin'].includes(session.role)) {
     throw new Error('এই কাজের অনুমতি নেই।');
@@ -618,8 +737,8 @@ export function downloadModuleImportTemplate(modDef) {
     }
     if (f.type === "date") return new Date().toISOString().slice(0, 10);
     if (f.type === "number") return "0";
-    if (f.name === "classId") return "demo_class_default_madrasa_01";
-    if (f.name === "teacherId" || f.name === "classTeacherId") return "demo_teacher_default_madrasa_01";
+    if (f.name === "classId") return "ইবতেদায়ী ১ম";
+    if (f.name === "teacherId" || f.name === "classTeacherId") return "";
     if (f.name === "academicYear") return String(new Date().getFullYear());
     return `নমুনা_${f.name}`;
   });

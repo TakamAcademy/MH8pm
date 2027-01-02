@@ -24,11 +24,9 @@ import {
   printReportHtml,
   printStudentIdCard,
   printMarksheetHtml,
-  createDemoStudentsForAllClasses,
-  archiveAllDemoStudents,
-  createDemoDepartmentRoutines,
-  setup30Teachers26ClassesDemo,
+  archiveAllDemoData,
   assignSingleClassTeacher,
+  linkUserToTeacherProfile,
   downloadModuleImportTemplate,
   parseSpreadsheetFile,
   importModuleRecordsFromRows,
@@ -40,6 +38,7 @@ import {
   requestPasswordReset,
 } from "../auth-service.js";
 import { toBnNumber } from "../dashboard-service.js";
+import { resolveClassDisplayName } from "../class-label.js";
 
 function esc(v) {
   return String(v ?? "")
@@ -131,7 +130,7 @@ export async function renderAdminModuleView(container, modKey, session) {
     try {
       const [rowsData, refClasses, refTeachers] = await Promise.all([
         listModuleRecords(modDef.collection, session.institutionId, { includeArchived: true }),
-        modKey === "classes" ? Promise.resolve(null) : listModuleRecords("classes", session.institutionId).catch(() => []),
+        modKey === "classes" ? Promise.resolve(null) : listModuleRecords("classes", session.institutionId, { includeArchived: true }).catch(() => []),
         modKey === "teachers" ? Promise.resolve(null) : listModuleRecords("teachers", session.institutionId).catch(() => []),
       ]);
       state.rows = rowsData;
@@ -145,7 +144,10 @@ export async function renderAdminModuleView(container, modKey, session) {
       state.classesList = clsList;
       state.teachersList = tchList;
       state.classNameById = new Map(
-        clsList.map((c) => [c.id, `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`])
+        clsList.map((c) => {
+          const base = resolveClassDisplayName(c.id, c.name);
+          return [c.id, `${base}${c.section ? " (" + c.section + ")" : ""}`];
+        })
       );
       const tMap = new Map();
       tchList.forEach((t) => {
@@ -198,9 +200,7 @@ export async function renderAdminModuleView(container, modKey, session) {
         </div>
         <div class="toolbar-actions">
           <button type="button" class="btn btn-primary btn-sm" id="admAddBtn">+ নতুন যোগ করুন</button>
-          ${modKey === "students" ? '<button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" id="admArchiveDemoStudents">সব Demo ছাত্র মুছুন</button>' : ""}
-          ${(modKey === "classes" || modKey === "teachers") ? '<button type="button" class="btn btn-gold btn-sm" id="admSetup30T26C">৩০ শিক্ষক • ২৬ ক্লাস সেটআপ</button>' : ""}
-          ${modKey === "routines" ? '<button type="button" class="btn btn-gold btn-sm" id="admDemoKitabRoutine">কিতাব Demo রুটিন</button><button type="button" class="btn btn-outline btn-sm" id="admDemoMaktabRoutine">মক্তব Demo রুটিন</button>' : ""}
+          ${["students", "classes", "teachers", "routines"].includes(modKey) ? '<button type="button" class="btn btn-outline btn-sm" style="color:var(--danger)" id="admArchiveAllDemoData">সব ডেমো ডেটা মুছুন</button>' : ""}
           <button type="button" class="btn btn-outline btn-sm" id="admImportTemplateBtn" title="নমুনা CSV ফরম্যাট ডাউনলোড">নমুনা ফাইল</button>
           <button type="button" class="btn btn-outline btn-sm" id="admImportFileBtn" title="Excel (.xlsx/.xls) বা CSV ইমপোর্ট">⬆ Excel/CSV Import</button>
           <input type="file" id="admImportFileInput" accept=".csv,.xlsx,.xls" class="hidden" />
@@ -221,7 +221,7 @@ export async function renderAdminModuleView(container, modKey, session) {
             });
             const opts = state.classesList.map((c) => {
               const cnt = countByClass.get(c.id) || 0;
-              const label = `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""} — ${toBnNumber(cnt)} জন`;
+              const label = `${resolveClassDisplayName(c.id, c.name)}${c.section ? " (" + c.section + ")" : ""} — ${toBnNumber(cnt)} জন`;
               return `<option value="${esc(c.id)}" ${state.classFilter === c.id ? "selected" : ""}>${esc(label)}</option>`;
             }).join("");
             return `<select id="admClassFilter"><option value="all" ${state.classFilter === "all" ? "selected" : ""}>সকল ক্লাসের ছাত্র (${toBnNumber(baseRows.length)} জন)</option>${opts}</select>`;
@@ -258,7 +258,7 @@ export async function renderAdminModuleView(container, modKey, session) {
                     ${cols.map((c) => {
                       let displayVal = r[c];
                       if (c === "classId" && displayVal) {
-                        displayVal = state.classNameById.get(displayVal) || displayVal;
+                        displayVal = resolveClassDisplayName(displayVal, r.className, state.classNameById);
                       } else if ((c === "classTeacherId" || c === "teacherId") && displayVal) {
                         displayVal = state.teacherNameById.get(displayVal) || displayVal;
                       } else if (c === "personId" && modKey === "attendance") {
@@ -301,30 +301,21 @@ export async function renderAdminModuleView(container, modKey, session) {
     `;
 
     document.getElementById("admAddBtn").onclick = () => openRecordModal(null);
-    const setup30T26CBtn = document.getElementById("admSetup30T26C");
-    if (setup30T26CBtn) setup30T26CBtn.onclick = async () => {
-      if (!confirm("৩০ জন শিক্ষক এবং ২৬টি ক্লাস (প্রতিটিতে ১ জন করে শ্রেণি শিক্ষক) তৈরি/সিঙ্ক করবেন? (কোনো ডেমো শিক্ষার্থী তৈরি হবে না)")) return;
-      try { await setup30Teachers26ClassesDemo(session); showToast("৩০ শিক্ষক ও ২৬ ক্লাস প্রস্তুত হয়েছে!"); await loadAndDraw(); } catch(err) { showToast(err.message, "error"); }
-    };
-    const archiveDemoBtn = document.getElementById("admArchiveDemoStudents");
-    if (archiveDemoBtn) archiveDemoBtn.onclick = async () => {
-      if (!confirm("সকল শ্রেণির সব ডেমো শিক্ষার্থী আর্কাইভ করে তালিকা থেকে মুছে ফেলবেন?")) return;
+    const archiveAllDemoBtn = document.getElementById("admArchiveAllDemoData");
+    if (archiveAllDemoBtn) archiveAllDemoBtn.onclick = async () => {
+      if (!confirm("সকল ডেমো ছাত্র, ডেমো ক্লাস, ডেমো শিক্ষক ও ডেমো রুটিন আর্কাইভ করে তালিকা থেকে মুছে ফেলবেন? (আসল ডেটা নিরাপদ থাকবে)")) return;
       try {
-        archiveDemoBtn.disabled = true;
-        archiveDemoBtn.textContent = "মুছে ফেলা হচ্ছে...";
-        const r = await archiveAllDemoStudents(session);
-        showToast(`${toBnNumber(r.archived)} জন Demo শিক্ষার্থী মুছে ফেলা (আর্কাইভ) হয়েছে।`);
+        archiveAllDemoBtn.disabled = true;
+        archiveAllDemoBtn.textContent = "মুছে ফেলা হচ্ছে...";
+        const r = await archiveAllDemoData(session);
+        showToast(`মোট ${toBnNumber(r.totalArchived)}টি ডেমো রেকর্ড মুছে ফেলা (আর্কাইভ) হয়েছে।`);
         await loadAndDraw();
       } catch(err) {
         showToast(err.message, "error");
-        archiveDemoBtn.disabled = false;
-        archiveDemoBtn.textContent = "সব Demo ছাত্র মুছুন";
+        archiveAllDemoBtn.disabled = false;
+        archiveAllDemoBtn.textContent = "সব ডেমো ডেটা মুছুন";
       }
     };
-    const kitBtn = document.getElementById("admDemoKitabRoutine");
-    if (kitBtn) kitBtn.onclick = async () => { if (!confirm("কিতাব বিভাগের শিক্ষকদের জন্য ৬ দিন × ৬ পিরিয়ডের Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"কিতাব"); showToast(`${toBnNumber(r.created)}টি কিতাব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
-    const makBtn = document.getElementById("admDemoMaktabRoutine");
-    if (makBtn) makBtn.onclick = async () => { if (!confirm("মক্তব বিভাগের জন্য আলাদা Demo রুটিন তৈরি করবেন?")) return; try { const r=await createDemoDepartmentRoutines(session,"মক্তব"); showToast(`${toBnNumber(r.created)}টি মক্তব Demo পিরিয়ড তৈরি হয়েছে।`); await loadAndDraw(); } catch(err) { showToast(err.message,"error"); } };
     const tplBtn = document.getElementById("admImportTemplateBtn");
     if (tplBtn) tplBtn.onclick = () => downloadModuleImportTemplate(modDef);
     const impBtn = document.getElementById("admImportFileBtn");
@@ -380,10 +371,10 @@ export async function renderAdminModuleView(container, modKey, session) {
       b.onclick = () => openRecordModal(state.rows.find((x) => x.id === b.dataset.edit));
     });
     container.querySelectorAll("[data-idcard]").forEach((b) => {
-      b.onclick = () => printStudentIdCard(state.rows.find((x) => x.id === b.dataset.idcard));
+      b.onclick = () => { const rec = state.rows.find((x) => x.id === b.dataset.idcard); printStudentIdCard(rec, undefined, resolveClassDisplayName(rec?.classId, rec?.className, state.classNameById)); };
     });
     container.querySelectorAll("[data-marksheet]").forEach((b) => {
-      b.onclick = () => printMarksheetHtml(state.rows.find((x) => x.id === b.dataset.marksheet));
+      b.onclick = () => { const rec = state.rows.find((x) => x.id === b.dataset.marksheet); printMarksheetHtml(rec, undefined, resolveClassDisplayName(rec?.classId, rec?.className, state.classNameById)); };
     });
     container.querySelectorAll("[data-archive]").forEach((b) => {
       b.onclick = async () => {
@@ -416,7 +407,7 @@ export async function renderAdminModuleView(container, modKey, session) {
       .filter(([k]) => !["createdAt", "updatedAt", "deletedAt"].includes(k))
       .map(([k, v]) => {
         let dv = v;
-        if (k === "classId" && dv) dv = state.classNameById.get(dv) ? `${state.classNameById.get(dv)} (${dv})` : dv;
+        if (k === "classId" && dv) dv = resolveClassDisplayName(dv, rec.className, state.classNameById);
         else if ((k === "classTeacherId" || k === "teacherId") && dv) dv = state.teacherNameById.get(dv) ? `${state.teacherNameById.get(dv)} (${dv})` : dv;
         return `<tr><th style="width:36%">${esc(k)}</th><td>${esc(formatCell(dv))}</td></tr>`;
       })
@@ -429,9 +420,9 @@ export async function renderAdminModuleView(container, modKey, session) {
       </div>
     `, () => {
       const idBtn = document.getElementById("profIdBtn");
-      if (idBtn) idBtn.onclick = () => printStudentIdCard(rec);
+      if (idBtn) idBtn.onclick = () => printStudentIdCard(rec, undefined, resolveClassDisplayName(rec?.classId, rec?.className, state.classNameById));
       const msBtn = document.getElementById("profMsBtn");
-      if (msBtn) msBtn.onclick = () => printMarksheetHtml(rec);
+      if (msBtn) msBtn.onclick = () => printMarksheetHtml(rec, undefined, resolveClassDisplayName(rec?.classId, rec?.className, state.classNameById));
     });
   }
 
@@ -457,6 +448,18 @@ export async function renderAdminModuleView(container, modKey, session) {
         }
         if (f.type === "file_image" || f.type === "file_doc") {
           return `<div class="form-group"><label>${esc(f.label)}</label><input name="${f.name}" type="text" value="${esc(val)}" placeholder="URL অথবা নিচে ফাইল নির্বাচন করুন" /><input data-upload-for="${f.name}" type="file" accept="${f.type === "file_image" ? "image/*" : "image/*,application/pdf"}" style="margin-top:4px;" /></div>`;
+        }
+        if (f.name === "classId" && modKey !== "classes" && Array.isArray(state.classesList) && state.classesList.length > 0) {
+          const activeClasses = state.classesList.filter((c) => !c.isDeleted && c.status !== "archived");
+          const pool = activeClasses.length ? activeClasses : state.classesList;
+          const cOpts = [
+            `<option value="">— শ্রেণি নির্বাচন করুন —</option>`,
+            ...pool.map((c) => {
+              const label = `${resolveClassDisplayName(c.id, c.name)}${c.section ? " (" + c.section + ")" : ""}`;
+              return `<option value="${esc(c.id)}" ${String(val) === String(c.id) ? "selected" : ""}>${esc(label)}</option>`;
+            }),
+          ].join("");
+          return `<div class="form-group"><label>শ্রেণি</label><select name="${f.name}" ${req}>${cOpts}</select></div>`;
         }
         if (modKey === "classes" && f.name === "classTeacherId" && Array.isArray(state.teachersList) && state.teachersList.length > 0) {
           const tOpts = [
@@ -531,12 +534,18 @@ export async function renderAdminModuleView(container, modKey, session) {
 export async function renderAdminUsersView(container, session) {
   container.innerHTML = `<div class="page-head"><div><h1>ব্যবহারকারী ও রোল ব্যবস্থাপনা</h1></div></div><div class="section-card"><div class="state-box">⏳ ব্যবহারকারী তালিকা লোড হচ্ছে...</div></div>`;
   try {
-    const [users, classes, students] = await Promise.all([
+    const [users, classes, students, teachers] = await Promise.all([
       listModuleRecords("users", session.institutionId, { includeArchived: true }),
       listModuleRecords("classes", session.institutionId).catch(() => []),
       listModuleRecords("students", session.institutionId).catch(() => []),
+      listModuleRecords("teachers", session.institutionId).catch(() => []),
     ]);
-    const classNameById = new Map(classes.map((c) => [c.id, `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`]));
+    const sortedTeachers = [...teachers].sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), "bn"));
+    const teacherByUid = new Map();
+    sortedTeachers.forEach((t) => {
+      if (t.userUid) teacherByUid.set(t.userUid, t);
+    });
+    const classNameById = new Map(classes.map((c) => [c.id, `${resolveClassDisplayName(c.id, c.name)}${c.section ? " (" + c.section + ")" : ""}`]));
     const studentById = new Map(students.map((s) => [s.id, s]));
     const formatStudentShort = (sid) => {
       const s = studentById.get(sid);
@@ -568,7 +577,7 @@ export async function renderAdminUsersView(container, session) {
       <div class="section-card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>নাম</th><th>Email</th><th>Role</th><th>Assigned Class</th><th>যুক্ত সন্তান (ID)</th><th>Status</th><th>অ্যাকশন</th></tr></thead>
+            <thead><tr><th>নাম</th><th>Email</th><th>Role</th><th>শিক্ষক প্রোফাইল (লিংক)</th><th>Assigned Class</th><th>যুক্ত সন্তান (ID)</th><th>Status</th><th>অ্যাকশন</th></tr></thead>
             <tbody>
               ${users.map((u) => {
                 const uid = esc(u.uid || u.id || "");
@@ -579,6 +588,15 @@ export async function renderAdminUsersView(container, session) {
                   : "—";
                 const assignedIds = Array.isArray(u.assignedClassIds) ? u.assignedClassIds.filter(Boolean) : [];
                 const curRole = u.role || "guardian";
+                const linkedTeacher = teacherByUid.get(u.uid || u.id || "");
+                const teacherOpts = [
+                  `<option value="">— শিক্ষক লিংক নেই —</option>`,
+                  ...sortedTeachers.map((t) => {
+                    const otherLinked = t.userUid && t.userUid !== (u.uid || u.id || "");
+                    const label = `${t.name || t.id}${t.designation ? " (" + t.designation + ")" : ""}${otherLinked ? " [অন্য আইডিতে লিংক]" : ""}`;
+                    return `<option value="${esc(t.id)}" ${linkedTeacher?.id === t.id ? "selected" : ""}>${esc(label)}</option>`;
+                  }),
+                ].join("");
                 return `
                 <tr>
                   <td>${esc(u.displayName || "")}</td>
@@ -589,10 +607,15 @@ export async function renderAdminUsersView(container, session) {
                     </select>
                   </td>
                   <td>
+                    <select class="inline-teacher-sel" data-inline-teacher-select="${uid}" data-user-name="${esc(u.displayName || u.email || uid)}" style="padding:4px 6px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;max-width:190px;">
+                      ${teacherOpts}
+                    </select>
+                  </td>
+                  <td>
                     <select class="inline-class-sel" data-inline-class-select="${uid}" data-user-name="${esc(u.displayName || u.email || uid)}" style="padding:4px 6px;border-radius:8px;border:1px solid var(--border);font-size:0.8rem;max-width:170px;">
                       <option value="">— অনির্ধারিত —</option>
                       ${classes.map((c) => {
-                        const cLab = `${c.name || c.id}${c.section ? " (" + c.section + ")" : ""}`;
+                        const cLab = `${resolveClassDisplayName(c.id, c.name)}${c.section ? " (" + c.section + ")" : ""}`;
                         return `<option value="${esc(c.id)}" ${assignedIds[0] === c.id ? "selected" : ""}>${esc(cLab)}</option>`;
                       }).join("")}
                     </select>
@@ -728,6 +751,38 @@ export async function renderAdminUsersView(container, session) {
       }
       renderAdminUsersView(container, session);
     }
+
+    container.querySelectorAll("[data-inline-teacher-select]").forEach((sel) => {
+      sel.onchange = async () => {
+        const uid = sel.dataset.inlineTeacherSelect;
+        const userName = sel.dataset.userName || uid;
+        const chosenTeacherId = sel.value;
+        try {
+          const res = await linkUserToTeacherProfile(session, uid, chosenTeacherId);
+          if (!chosenTeacherId) {
+            showToast(`"${userName}"-এর শিক্ষক প্রোফাইল লিংক সরানো হয়েছে।`);
+          } else {
+            const payload = {
+              targetUid: uid,
+              institutionId: session.institutionId,
+              role: "teacher",
+              status: "active",
+            };
+            if (Array.isArray(res.assignedClassIds) && res.assignedClassIds.length > 0) {
+              payload.assignedClassIds = [res.assignedClassIds[0]];
+            }
+            await adminUpdateUserRoleAndStatus(payload);
+            const clsInfo = res.assignedClassIds?.[0]
+              ? ` এবং "${classNameById.get(res.assignedClassIds[0]) || res.assignedClassIds[0]}" শ্রেণি যুক্ত হয়েছে`
+              : "";
+            showToast(`"${userName}"-কে শিক্ষক "${res.teacherName}"-এর সাথে লিংক করা হয়েছে${clsInfo}!`);
+          }
+          renderAdminUsersView(container, session);
+        } catch (err) {
+          showToast(err.message || "শিক্ষক প্রোফাইল লিংক ব্যর্থ হয়েছে।", "error");
+        }
+      };
+    });
 
     container.querySelectorAll("[data-inline-class-select]").forEach((sel) => {
       sel.onchange = async () => {
