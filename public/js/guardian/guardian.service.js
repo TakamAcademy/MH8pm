@@ -15,6 +15,7 @@ import {
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { db } from "../firebase-init.js";
+import { resolveClassDisplayName } from "../class-label.js";
 import { writeAuditLog } from "../audit-service.js";
 import { toPaisa, fromPaisa, formatBdt } from "../accountant/accountant.service.js";
 
@@ -210,7 +211,7 @@ export async function loadVerifiedChildren(session) {
       const m = cid.match(/^demo_class_.*_(\d{2})$/i);
       if (m && DEMO_CLASS_FALLBACK[m[1]]) return DEMO_CLASS_FALLBACK[m[1]];
     }
-    return cname || cid;
+    return resolveClassDisplayName(cid, cname, classNameById);
   };
 
   const results = [];
