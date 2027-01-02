@@ -4,12 +4,15 @@
  * - Teacher & Admin Panels: Session report, KPI tiles, search, date filter, daily detail modal.
  */
 import {
+  addDoc,
   collection,
   getDocs,
   query,
+  serverTimestamp,
   where,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { initFirebase } from "./firebase-init.js";
+import { isRealActiveStudent, resolveClassDisplayName } from "./class-label.js";
 import {
   WAQTS,
   STUDY_OPTIONS,
@@ -76,7 +79,7 @@ export async function renderGuardianPrayerView(container, session) {
       const sSnap = await getDocs(query(collection(db, "students"), where("institutionId", "==", session.institutionId)));
       const myStudents = sSnap.docs
         .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((s) => linkedIds.includes(s.id));
+        .filter((s) => linkedIds.includes(s.id) && isRealActiveStudent(s));
       const curStudent = myStudents.find((s) => s.id === selectedStudentId) || { id: selectedStudentId, name: "শিক্ষার্থী" };
 
       const year = Number(selectedDate.slice(0, 4));
@@ -240,15 +243,29 @@ export async function renderStaffPrayerView(container, session) {
     container.innerHTML = `<div class="page-head"><div><h1>🕌 পারিবারিক ৫ ওয়াক্ত নামাজ রিপোর্ট</h1></div></div><div class="section-card"><div class="state-box">⏳ রিপোর্ট লোড হচ্ছে...</div></div>`;
     try {
       const { db } = initFirebase();
-      const [sSnap, logs] = await Promise.all([
+      const [sSnap, cSnap, logs] = await Promise.all([
         getDocs(query(collection(db, "students"), where("institutionId", "==", session.institutionId))),
+        getDocs(query(collection(db, "classes"), where("institutionId", "==", session.institutionId))).catch(() => ({ docs: [] })),
         fetchAllInstitutionPrayerLogs(session.institutionId, year),
       ]);
-      const students = sSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const classesList = (cSnap?.docs || [])
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((c) => !c.isDeleted && c.status !== "archived")
+        .sort((a, b) => Number(a.sortOrder ?? 9999) - Number(b.sortOrder ?? 9999));
+      const classNameById = new Map(
+        classesList.map((c) => [c.id, `${resolveClassDisplayName(c.id, c.name)}${c.section ? " (" + c.section + ")" : ""}`])
+      );
+      const students = sSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter(isRealActiveStudent)
+        .map((s) => ({
+          ...s,
+          displayClassName: resolveClassDisplayName(s.classId, s.className, classNameById),
+        }));
       const q = searchQ.trim().toLowerCase();
       const filtered = students.filter((s) => {
         if (!q) return true;
-        return `${s.name || ""} ${s.fullName || ""} ${s.roll || ""} ${s.id}`.toLowerCase().includes(q);
+        return `${s.name || ""} ${s.fullName || ""} ${s.rollNo ?? s.roll ?? ""} ${s.displayClassName || ""} ${s.id}`.toLowerCase().includes(q);
       });
 
       const rows = filtered.map((s) => {
@@ -282,9 +299,10 @@ export async function renderStaffPrayerView(container, session) {
         </div>
 
         <div class="section-card" style="margin-top:14px;">
-          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-            <input type="text" id="spSearchInp" placeholder="ছাত্রের নাম, রোল বা আইডি দিয়ে খুঁজুন" value="${esc(searchQ)}" style="flex:1;min-width:180px;" />
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:center;">
+            <input type="text" id="spSearchInp" placeholder="ছাত্রের নাম, শ্রেণি বা রোল দিয়ে খুঁজুন" value="${esc(searchQ)}" style="flex:1;min-width:180px;" />
             <input type="date" id="spDateInp" value="${esc(selectedDate)}" />
+            <button type="button" id="spQuickAddBtn" class="btn btn-primary btn-sm" style="width:auto;white-space:nowrap;">+ ছাত্র যোগ করুন</button>
           </div>
           <div class="table-wrap">
             <table>
@@ -299,10 +317,10 @@ export async function renderStaffPrayerView(container, session) {
                 </tr>
               </thead>
               <tbody>
-                ${rows.length === 0 ? `<tr><td colspan="6" style="text-align:center;">কোনো ছাত্র পাওয়া যায়নি।</td></tr>` :
+                ${rows.length === 0 ? `<tr><td colspan="6" style="text-align:center;padding:24px;">এখনো কোনো আসল ছাত্র যোগ করা হয়নি। <button type="button" id="spEmptyAddBtn" class="btn btn-primary btn-sm" style="width:auto;margin-left:8px;">+ এখনই ছাত্র যোগ করুন</button></td></tr>` :
                   rows.map((r) => `
                     <tr>
-                      <td><strong>${esc(r.student.name || r.student.fullName || r.student.id)}</strong><br><small style="color:var(--text-muted);">${r.submittedToday ? "✅ জমা" : "⏳ বাকি"}</small></td>
+                      <td><strong>${esc(r.student.name || r.student.fullName || r.student.id)}</strong><br><small style="color:var(--text-muted);">${esc(r.student.displayClassName || "শ্রেণি অনির্ধারিত")}${(r.student.rollNo ?? r.student.roll) ? ` • রোল ${esc(r.student.rollNo ?? r.student.roll)}` : ""} • ${r.submittedToday ? "✅ জমা" : "⏳ বাকি"}</small></td>
                       <td>${toBn(r.ss.father, 2)}</td>
                       <td>${toBn(r.ss.mother, 2)}</td>
                       <td>${toBn(r.ss.student, 2)}</td>
@@ -324,12 +342,102 @@ export async function renderStaffPrayerView(container, session) {
             <div id="spModalBody"></div>
           </div>
         </div>
+
+        <div id="spQuickAddModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.55);z-index:9991;display:flex;align-items:center;justify-content:center;padding:16px;">
+          <div style="background:#fff;border-radius:18px;max-width:440px;width:100%;max-height:90vh;overflow:auto;padding:20px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+              <h3 style="margin:0;">➕ সহজ পদ্ধতিতে ছাত্র যোগ করুন</h3>
+              <button type="button" id="spQuickAddClose" class="btn btn-outline btn-sm" style="width:auto;">✕</button>
+            </div>
+            <form id="spQuickAddForm" style="display:grid;gap:10px;">
+              <div class="form-group">
+                <label>ছাত্রের নাম *</label>
+                <input type="text" name="name" required placeholder="যেমন: আব্দুল্লাহ আল মামুন" />
+              </div>
+              <div class="form-group">
+                <label>শ্রেণি *</label>
+                ${classesList.length > 0
+                  ? `<select name="classId" required><option value="">— শ্রেণি নির্বাচন করুন —</option>${classesList.map((c) => `<option value="${esc(c.id)}">${esc(resolveClassDisplayName(c.id, c.name))}${c.section ? ` (${esc(c.section)})` : ""}</option>`).join("")}</select>`
+                  : `<input type="text" name="className" required placeholder="যেমন: ইবতেদায়ী ১ম" />`
+                }
+              </div>
+              <div class="form-group">
+                <label>রোল নম্বর</label>
+                <input type="number" name="rollNo" min="1" placeholder="যেমন: ১" />
+              </div>
+              <div class="form-group">
+                <label>অভিভাবকের মোবাইল নম্বর</label>
+                <input type="tel" name="guardianPhone" placeholder="যেমন: 017XXXXXXXX" />
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+                <button type="button" id="spQuickAddCancel" class="btn btn-outline btn-sm" style="width:auto;">বাতিল</button>
+                <button type="submit" id="spQuickAddSave" class="btn btn-primary btn-sm" style="width:auto;">সংরক্ষণ করুন</button>
+              </div>
+            </form>
+          </div>
+        </div>
       `;
 
       container.querySelector("#spSessionSel").onchange = (e) => { sessionHalf = e.target.value; loadAndRender(); };
       container.querySelector("#spYearInp").onchange = (e) => { year = Number(e.target.value) || year; loadAndRender(); };
       container.querySelector("#spDateInp").onchange = (e) => { selectedDate = e.target.value || todayIso(); loadAndRender(); };
       container.querySelector("#spSearchInp").onchange = (e) => { searchQ = e.target.value; loadAndRender(); };
+
+      const qaModal = container.querySelector("#spQuickAddModal");
+      const openQuickAdd = () => qaModal?.classList.remove("hidden");
+      const closeQuickAdd = () => qaModal?.classList.add("hidden");
+      const qaBtn = container.querySelector("#spQuickAddBtn");
+      const qaEmptyBtn = container.querySelector("#spEmptyAddBtn");
+      if (qaBtn) qaBtn.onclick = openQuickAdd;
+      if (qaEmptyBtn) qaEmptyBtn.onclick = openQuickAdd;
+      const qaClose = container.querySelector("#spQuickAddClose");
+      const qaCancel = container.querySelector("#spQuickAddCancel");
+      if (qaClose) qaClose.onclick = closeQuickAdd;
+      if (qaCancel) qaCancel.onclick = closeQuickAdd;
+      const qaForm = container.querySelector("#spQuickAddForm");
+      if (qaForm) {
+        qaForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const saveBtn = container.querySelector("#spQuickAddSave");
+          saveBtn.disabled = true;
+          saveBtn.textContent = "⏳ সংরক্ষণ হচ্ছে...";
+          try {
+            const name = qaForm.elements.name.value.trim();
+            if (!name) throw new Error("ছাত্রের নাম লিখুন।");
+            const selectedClassId = qaForm.elements.classId ? qaForm.elements.classId.value.trim() : "";
+            const typedClassName = qaForm.elements.className ? qaForm.elements.className.value.trim() : "";
+            const resolvedCls = selectedClassId
+              ? resolveClassDisplayName(selectedClassId, "", classNameById)
+              : typedClassName;
+            const rollVal = qaForm.elements.rollNo.value.trim();
+            const phoneVal = qaForm.elements.guardianPhone.value.trim();
+            const matchedClass = classesList.find((c) => c.id === selectedClassId);
+            await addDoc(collection(db, "students"), {
+              institutionId: session.institutionId,
+              name,
+              classId: selectedClassId || "",
+              className: resolvedCls || "",
+              department: matchedClass?.department || "",
+              section: matchedClass?.section || "",
+              rollNo: rollVal ? Number(rollVal) : null,
+              guardianPhone: phoneVal,
+              isDemo: false,
+              isDeleted: false,
+              status: "active",
+              admissionDate: todayIso(),
+              createdBy: session.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            closeQuickAdd();
+            await loadAndRender();
+          } catch (err) {
+            alert(`ছাত্র যোগ হয়নি: ${err.message}`);
+            saveBtn.disabled = false;
+            saveBtn.textContent = "সংরক্ষণ করুন";
+          }
+        };
+      }
 
       const modal = container.querySelector("#spDetailModal");
       const mClose = container.querySelector("#spModalClose");
